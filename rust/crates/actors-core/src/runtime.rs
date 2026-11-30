@@ -458,6 +458,7 @@ impl ActorRuntime {
                     category: c.category,
                     description: c.description,
                     encoding: c.encoding,
+                    motion: None,
                 });
             }
             self.library_clips.insert(name.to_string(), defs);

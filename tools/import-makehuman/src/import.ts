@@ -36,6 +36,7 @@ import { CLIP_SPECS, UAL_ARCHIVES, type UalArchive, importClip } from "./clips";
 import { type Gltf, parseGlb } from "./gltf";
 import { readZip } from "./zip";
 import { CMU_URL, importCmu } from "./cmu";
+import { importLocomotion } from "./locomotion";
 import type { GarmentInfo, SkinTextureDef } from "@actors/human";
 import { SHOE_SNUG, WARDROBE } from "./wardrobe";
 import { snugMoves } from "./snug";
@@ -1163,6 +1164,10 @@ async function main() {
     console.log(`Clip ${def.name}: ${def.frameCount} frames, ${((def.frameCount - 1) / def.fps).toFixed(2)} s`);
   }
   writeFileSync(join(refDir, "clips.json"), JSON.stringify(reference, null, 2));
+
+  // --- Locomotion for motion matching (CMU takes with foot contacts and events, plus starts, stops, turns and pivots) ---
+  mkdirSync(join(out, "clips/locomotion"), { recursive: true });
+  clips.push(...(await importLocomotion(CACHE, out, (file, data) => writeFileSync(join(out, file), data))));
 
   // --- CMU motion capture library (on demand; `--no-cmu` skips it, `--cmu-limit N` for a quick run) ---
   const clipLibraries = process.argv.includes("--no-cmu")

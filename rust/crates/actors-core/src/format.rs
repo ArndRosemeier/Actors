@@ -320,6 +320,38 @@ pub struct ClipDef {
     pub description: Option<String>,
     #[serde(default)]
     pub encoding: ClipEncoding,
+    /// For locomotion clips (category "Motion matching"): planted feet and labelled events per frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<ClipMotion>,
+}
+
+/// Something a locomotion clip does over a range of frames (see `LocomotionEvent` in @actors/core).
+/// Angles in degrees (+ = left), speeds in hip heights per second.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LocomotionEvent {
+    /// "start", "stop", "turn in place", "turn" or "pivot".
+    pub kind: String,
+    pub from: usize,
+    /// Frame after the last.
+    pub to: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// "walk" or "run".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gait: Option<String>,
+    /// "left" or "right".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foot: Option<String>,
+}
+
+/// Annotations of a locomotion clip, for motion matching.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipMotion {
+    /// One digit per frame: 0 no foot planted, 1 left, 2 right, 3 both.
+    pub contacts: String,
+    pub events: Vec<LocomotionEvent>,
 }
 
 /// A large clip collection kept out of the manifest, loaded on demand.
