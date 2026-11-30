@@ -16,7 +16,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { type ClipDef, type ClipMotion, type LocomotionEvent, encodeClipI16 } from "@actors/core";
-import { type Bvh, parseBvh, poseFrame, rotate } from "./bvh";
+import { type Bvh, mirrorBvh, parseBvh, poseFrame, rotate } from "./bvh";
 import { CMU_URL, convertBvh } from "./cmu";
 
 const FPS = 30;
@@ -50,6 +50,10 @@ export const LOCOMOTION_TAKES: [string, string][] = [
   ["143_03", "sprint from standing (start to run)"],
   ["143_02", "sprint to a stop (run to stop)"],
   ["143_04", "run in a figure of eight (run figure 8)"],
+  ["104_08", "jog from standing (StartJog)"],
+  ["104_10", "jog to a gradual stop (JogStop)"],
+  ["127_04", "walk into a run from standing (Walk to Run)"],
+  ["139_13", "run in tight circles, turning back both ways (Run in Circles)"],
   ["09_12", "walk forward, backward and sideways, with starts and stops (navigate)"],
   ["40_02", "walk forward, backward and on a diagonal, with starts and stops (navigate)"],
   ["41_02", "walk forward, backward, sideways and on a diagonal, with starts and stops (navigate)"],
@@ -270,14 +274,46 @@ export function sliceBvh(bvh: Bvh, from: number, to: number): Bvh {
   return { ...bvh, frameCount: b - a + 1, values: bvh.values.slice(a * bvh.channelCount, (b + 1) * bvh.channelCount) };
 }
 
+/** What the named clips may look at beyond the event: the take's frames and hip speed. */
+export interface TakeInfo {
+  frames: LocoFrames;
+  speed: Float64Array;
+}
+
 /** The named clips: which events they come from and what makes an instance best. */
 export interface NamedCut {
   name: string;
   description: string;
-  pick: (e: LocomotionEvent) => boolean;
+  pick: (e: LocomotionEvent, take: TakeInfo) => boolean;
   /** Lower is better (how far from the ideal). */
-  score: (e: LocomotionEvent) => number;
+  score: (e: LocomotionEvent, take: TakeInfo) => number;
+  /**
+   * Made from an earlier named clip mirrored left for right instead of picked (pick and score
+   * are then unused): for a side the takes have no good instance of.
+   */
+  mirror?: string;
 }
+
+/** Frames of an event at walking pace (between MOVING and 0.9 RUN): a start that walks before it runs has many. */
+export function walkingFrames(e: LocomotionEvent, take: TakeInfo): number {
+  let n = 0;
+  for (let f = e.from; f < e.to; f++) if (take.speed[f] >= MOVING && take.speed[f] < 0.9 * RUN) n++;
+  return n;
+}
+
+/** How tight a turn is: hip path length over the angle turned (hip heights; ~0 = on the spot). */
+export function turnRadius(e: LocomotionEvent, take: TakeInfo): number {
+  const h = take.frames.hips;
+  let len = 0;
+  for (let f = e.from + 1; f < e.to; f++) len += Math.hypot(h[f * 2] - h[f * 2 - 2], h[f * 2 + 1] - h[f * 2 - 1]);
+  return len / Math.max(1e-3, (Math.abs(e.angle ?? 0) * Math.PI) / 180);
+}
+
+/** Whether the take is still running a third of a second after the event (it runs on, rather than slowing to a stop). */
+export const runsOn = (e: LocomotionEvent, take: TakeInfo) => take.speed[Math.min(take.speed.length - 1, e.to + 10)] >= RUN && e.to + 10 < take.speed.length;
+
+/** Above this a start is a sprint, below it a jog (hip heights/s, ~4.5 m/s). */
+const SPRINT = 5;
 
 const near = (target: number) => (e: LocomotionEvent) => Math.abs((e.angle ?? 0) - target);
 const straight = (e: LocomotionEvent) => Math.abs(e.angle ?? 0);
@@ -285,18 +321,22 @@ const straight = (e: LocomotionEvent) => Math.abs(e.angle ?? 0);
 export const NAMED_CUTS: NamedCut[] = [
   { name: "walk start", description: "From standing into a walk, straight ahead.", pick: (e) => e.kind === "start" && e.gait === "walk", score: (e) => straight(e) + Math.abs(e.speed! - 1.1) * 20 },
   { name: "walk stop", description: "From a walk to standing, straight ahead.", pick: (e) => e.kind === "stop" && e.gait === "walk", score: (e) => straight(e) + Math.abs(e.speed! - 1.1) * 20 },
-  { name: "run start", description: "From standing into a run, straight ahead (a sprinter's start).", pick: (e) => e.kind === "start" && e.gait === "run", score: straight },
+  { name: "run start", description: "From standing into a run, straight ahead (a sprinter's start).", pick: (e) => e.kind === "start" && e.gait === "run" && e.speed! >= SPRINT, score: straight },
+  { name: "jog start", description: "From standing straight into a jog.", pick: (e, t) => e.kind === "start" && e.gait === "run" && e.speed! < SPRINT && walkingFrames(e, t) < 20, score: (e) => straight(e) + Math.abs(e.speed! - 3.2) * 10 },
+  { name: "walk to run", description: "From standing, a few walking steps that speed up into a run.", pick: (e, t) => e.kind === "start" && e.gait === "run" && walkingFrames(e, t) >= 20, score: straight },
   { name: "run stop", description: "A sudden stop from a run.", pick: (e) => e.kind === "stop" && e.gait === "run", score: straight },
   { name: "turn left 90", description: "A quarter turn to the left on the spot.", pick: (e) => e.kind === "turn in place" && e.angle! > 0 && e.angle! < 135, score: near(90) },
   { name: "turn right 90", description: "A quarter turn to the right on the spot.", pick: (e) => e.kind === "turn in place" && e.angle! < 0 && e.angle! > -135, score: near(-90) },
   { name: "turn left 180", description: "Turning round to the left on the spot.", pick: (e) => e.kind === "turn in place" && e.angle! >= 135, score: near(180) },
   { name: "turn right 180", description: "Turning round to the right on the spot.", pick: (e) => e.kind === "turn in place" && e.angle! <= -135, score: near(-180) },
-  { name: "pivot left", description: "Walking, then turning back on a planted foot to the left and walking on.", pick: (e) => e.kind === "pivot" && e.angle! > 0 && e.speed! >= 0.5, score: near(180) },
-  { name: "pivot right", description: "Walking, then turning back on a planted foot to the right and walking on.", pick: (e) => e.kind === "pivot" && e.angle! < 0 && e.speed! >= 0.5, score: near(-180) },
+  { name: "pivot left", description: "Walking, then turning back on a planted foot to the left and walking on.", pick: (e) => e.kind === "pivot" && e.angle! > 0 && e.speed! >= 0.5 && e.speed! < RUN, score: near(180) },
+  { name: "pivot right", description: "Walking, then turning back on a planted foot to the right and walking on.", pick: (e) => e.kind === "pivot" && e.angle! < 0 && e.speed! >= 0.5 && e.speed! < RUN, score: near(-180) },
   { name: "walk turn left", description: "A sharp left turn while walking.", pick: (e) => e.kind === "turn" && e.gait === "walk" && e.angle! > 0, score: near(90) },
   { name: "walk turn right", description: "A sharp right turn while walking.", pick: (e) => e.kind === "turn" && e.gait === "walk" && e.angle! < 0, score: near(-90) },
   { name: "run turn left", description: "A sharp left turn while running.", pick: (e) => e.kind === "turn" && e.gait === "run" && e.angle! > 0, score: near(90) },
   { name: "run turn right", description: "A sharp right turn while running.", pick: (e) => e.kind === "turn" && e.gait === "run" && e.angle! < 0, score: near(-90) },
+  { name: "run turn back right", description: "Running, then turning back to the right in a tight loop and running on.", pick: (e, t) => e.kind === "pivot" && e.gait === "run" && e.speed! >= 2 && e.angle! <= -150 && e.angle! >= -270 && runsOn(e, t), score: (e, t) => turnRadius(e, t) * 100 + near(-180)(e) },
+  { name: "run turn back left", description: "Running, then turning back to the left in a tight loop and running on (the right one mirrored).", mirror: "run turn back right", pick: () => false, score: () => 0 },
 ];
 
 /**
@@ -363,6 +403,13 @@ export function cutRange(e: LocomotionEvent, contacts: Uint8Array): [number, num
   return [from, to];
 }
 
+/** An event seen in the mirror: turning the other way, led by the other foot. */
+export const mirrorEvent = (e: LocomotionEvent): LocomotionEvent => ({
+  ...e,
+  ...(e.angle !== undefined ? { angle: -e.angle } : {}),
+  ...(e.foot ? { foot: e.foot === "left" ? "right" : "left" } : {}),
+});
+
 /** The event's numbers in words, e.g. "92 degrees at 0.9 m/s" (speeds for CMU's ~0.9 m hips). */
 function describe(e: LocomotionEvent): string {
   const turn = Math.abs(e.angle ?? 0) >= 20 ? `${Math.abs(e.angle!)} degrees` : "";
@@ -383,7 +430,7 @@ function clipDef(name: string, file: string, c: ReturnType<typeof convertBvh>, s
  */
 export async function importLocomotion(cacheDir: string, out: string, write: (file: string, data: Uint8Array) => void): Promise<ClipDef[]> {
   const clips: ClipDef[] = [];
-  const found: { id: string; bvh: Bvh; event: LocomotionEvent; contacts: Uint8Array }[] = [];
+  const found: { id: string; bvh: Bvh; event: LocomotionEvent; contacts: Uint8Array; take: TakeInfo }[] = [];
   for (const [id, what] of LOCOMOTION_TAKES) {
     const bvh = await locomotionBvh(cacheDir, id);
     const frames = locoFrames(bvh);
@@ -394,25 +441,31 @@ export async function importLocomotion(cacheDir: string, out: string, write: (fi
     const file = `clips/locomotion/${id}.bin`;
     write(file, new Uint8Array(encodeClipI16(c.bones.length, c.frames, c.data)));
     clips.push(clipDef(`locomotion ${id}`, file, c, SOURCE(id), `CMU ${id}: ${what}`, { contacts: contactString(contacts), events }));
-    for (const event of cutCandidates(events)) found.push({ id, bvh, event, contacts });
+    const take = { frames, speed: hipSpeed(frames) };
+    for (const event of cutCandidates(events)) found.push({ id, bvh, event, contacts, take });
     const count = (k: string) => events.filter((e) => e.kind === k).length;
     console.log(`Locomotion ${id}: ${(c.frames / FPS).toFixed(1)} s, ${count("start")} starts, ${count("stop")} stops, ${count("turn in place")} turns on the spot, ${count("turn")} turns, ${count("pivot")} pivots`);
   }
+  const chosen = new Map<string, { best: (typeof found)[number]; from: number; to: number }>();
   for (const cut of NAMED_CUTS) {
-    const best = found.filter((f) => cut.pick(f.event)).sort((x, y) => cut.score(x.event) - cut.score(y.event))[0];
+    const mirrored = cut.mirror ? chosen.get(cut.mirror) : undefined;
+    if (cut.mirror && !mirrored) throw new Error(`locomotion: "${cut.name}" mirrors "${cut.mirror}", which comes later or is missing`);
+    const best = mirrored?.best ?? found.filter((f) => cut.pick(f.event, f.take)).sort((x, y) => cut.score(x.event, x.take) - cut.score(y.event, y.take))[0];
     if (!best) throw new Error(`locomotion: no instance for "${cut.name}" in the takes`);
-    const [from, to] = cutRange(best.event, best.contacts);
-    const part = sliceBvh(best.bvh, from, to);
+    const [from, to] = mirrored ? [mirrored.from, mirrored.to] : cutRange(best.event, best.contacts);
+    chosen.set(cut.name, { best, from, to });
+    const part = mirrored ? mirrorBvh(sliceBvh(best.bvh, from, to)) : sliceBvh(best.bvh, from, to);
     const frames = locoFrames(part);
     const contacts = footContacts(frames);
     const c = convertBvh(part);
     const n = Math.min(c.frames, frames.count);
     const file = `clips/locomotion/${cut.name.replace(/[^a-z0-9]+/g, "-")}.bin`;
     write(file, new Uint8Array(encodeClipI16(c.bones.length, c.frames, c.data)));
-    const event: LocomotionEvent = { ...best.event, from: Math.max(0, best.event.from - from), to: Math.min(n, best.event.to - from) };
-    const words = describe(best.event);
+    const picked = mirrored ? mirrorEvent(best.event) : best.event;
+    const event: LocomotionEvent = { ...picked, from: Math.max(0, picked.from - from), to: Math.min(n, picked.to - from) };
+    const words = describe(picked);
     const description = words ? `${cut.description.replace(/\.$/, "")}: ${words}.` : cut.description;
-    clips.push(clipDef(cut.name, file, c, `${SOURCE(best.id)}, frames ${from}-${to} (30 fps)`, description, { contacts: contactString(contacts.subarray(0, c.frames)), events: [event] }));
+    clips.push(clipDef(cut.name, file, c, `${SOURCE(best.id)}, frames ${from}-${to} (30 fps)${mirrored ? ", mirrored" : ""}`, description, { contacts: contactString(contacts.subarray(0, c.frames)), events: [event] }));
     console.log(`Locomotion clip ${cut.name}: CMU ${best.id} frames ${from}-${to} (${((to - from) / FPS).toFixed(2)} s), ${description}`);
   }
   return clips;

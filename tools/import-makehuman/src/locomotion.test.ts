@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type LocoFrames, cutCandidates, footContacts, locomotionEvents } from "./locomotion";
+import { type LocoFrames, NAMED_CUTS, cutCandidates, footContacts, hipSpeed, locomotionEvents, mirrorEvent } from "./locomotion";
 
 /**
  * A synthetic walker at 30 fps: per frame the hip speed (hip heights/s, along its facing) and
@@ -88,5 +88,20 @@ describe("foot contacts", () => {
     const walking = Array.from(c.subarray(40, 90));
     expect(walking.filter((v) => v === 1).length).toBeGreaterThan(15);
     expect(walking.filter((v) => v === 2).length).toBeGreaterThan(15);
+  });
+
+  it("tells a jog start, a walk into a run and a sprint start apart", () => {
+    const kinds = (parts: { s: number; speed: number }[]) => {
+      const t = walker(parts), take = { frames: t, speed: hipSpeed(t) };
+      const start = locomotionEvents(t).find((x) => x.kind === "start")!;
+      return NAMED_CUTS.filter((c) => !c.mirror && c.pick(start, take)).map((c) => c.name);
+    };
+    expect(kinds([{ s: 1, speed: 0 }, { s: 0.3, speed: 1.5 }, { s: 2, speed: 3.2 }])).toEqual(["jog start"]);
+    expect(kinds([{ s: 1, speed: 0 }, { s: 1.5, speed: 1 }, { s: 2, speed: 3.5 }])).toEqual(["walk to run"]);
+    expect(kinds([{ s: 1, speed: 0 }, { s: 0.3, speed: 3 }, { s: 2, speed: 6.5 }])).toEqual(["run start"]);
+  });
+
+  it("mirrors an event: the other way round, the other foot first", () => {
+    expect(mirrorEvent({ kind: "pivot", from: 1, to: 9, angle: -190, foot: "left" })).toEqual({ kind: "pivot", from: 1, to: 9, angle: 190, foot: "right" });
   });
 });
