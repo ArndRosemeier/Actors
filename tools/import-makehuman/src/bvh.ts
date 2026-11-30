@@ -97,3 +97,27 @@ export function poseFrame(bvh: Bvh, frame: number): { rot: Quat[]; pos: Vec3[] }
   }
   return { rot, pos };
 }
+
+/**
+ * The take mirrored left for right (across the body's x = 0 plane): Left and Right joints swap
+ * their channels, x positions change sign and so do rotations about y and z (a reflection keeps
+ * the Euler order and the angle about x). Each joint keeps its own offset, so a skeleton that is
+ * not quite symmetric plays the other side's motion with its own bone lengths.
+ */
+export function mirrorBvh(bvh: Bvh): Bvh {
+  const index = new Map(bvh.joints.map((j, i) => [j.name, i]));
+  const other = (name: string) => index.get(name.replace(/Left|Right/, (s) => (s === "Left" ? "Right" : "Left"))) ?? index.get(name)!;
+  const values = new Float32Array(bvh.values.length);
+  for (let f = 0; f < bvh.frameCount; f++) {
+    const row = f * bvh.channelCount;
+    bvh.joints.forEach((j, i) => {
+      const m = bvh.joints[other(j.name)];
+      if (m.channels.length !== j.channels.length) throw new Error(`mirrorBvh: ${j.name} and ${m.name} differ in channels`);
+      j.channels.forEach((ch, c) => {
+        const v = bvh.values[row + m.channelStart + m.channels.indexOf(ch)];
+        values[row + j.channelStart + c] = ch === "Xposition" || ch === "Yrotation" || ch === "Zrotation" ? -v : v;
+      });
+    });
+  }
+  return { ...bvh, values };
+}

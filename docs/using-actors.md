@@ -244,7 +244,7 @@ What may look wrong: long legs slide their feet (no foot planting), held weapons
 
 ## Locomotion for motion matching (0.38.0)
 
-The human pack has a small motion-matching database: 30 CMU motion capture takes of people walking and running, with starts and stops, turns on the spot, sharp and smooth turns, pivots (turning back on a planted foot), walking backwards and sidestepping. Their category is "Motion matching" and they are named `locomotion <CMU id>`, e.g. `locomotion 69_13`. Each is a whole take with its root motion (in hip heights, like every clip; the take starts at the origin facing +Z), not looped and not cut, because motion matching searches every frame.
+The human pack has a small motion-matching database: 34 CMU motion capture takes of people walking and running, with starts and stops, turns on the spot, sharp and smooth turns, pivots (turning back on a planted foot), walking backwards and sidestepping, a jog from standing and to a stop, a walk into a run, and a run in tight circles (since 0.39.0). Their category is "Motion matching" and they are named `locomotion <CMU id>`, e.g. `locomotion 69_13`. Each is a whole take with its root motion (in hip heights, like every clip; the take starts at the origin facing +Z), not looped and not cut, because motion matching searches every frame.
 
 Every one of these clips carries `def.motion` (`ClipMotion` in `@actors/core`):
 
@@ -264,6 +264,10 @@ For games that play clips instead of matching, the best instance of each kind is
 | `pivot left`, `pivot right` | walking, turning back on a planted foot, walking on | CMU 69_06 |
 | `walk turn left`, `walk turn right` | a sharp quarter turn while walking | CMU 16_17, 69_12 |
 | `run turn left`, `run turn right` | a sharp quarter turn while running | CMU 16_41, 16_43 |
+| `jog start` | standing straight into a jog (to about 2.9 m/s), leaning in before the first step | CMU 104_08 |
+| `walk to run` | standing, three walking steps that speed up into a run (to about 3.7 m/s) | CMU 127_04 |
+| `run turn back right` | running, turning back to the right in a tight loop (about a metre in radius) and running on | CMU 139_13 |
+| `run turn back left` | the same, mirrored left for right | CMU 139_13, mirrored |
 
 ```ts
 const takes = runtime.clips.filter((c) => c.category === "Motion matching" && c.name.startsWith("locomotion "));
@@ -275,7 +279,7 @@ for (const def of takes) {
 const stop = await runtime.loadClip("walk stop"); // or play a transition as a clip
 ```
 
-Not in the CMU data, so not here: a start or stop at a jog, turns on the spot while running, and stops and starts on a slope. The CMU takes start with a rest-pose frame; these clips drop it.
+Not in the CMU data, so not here: turning back on a planted foot while running (CMU's runners turn back in loops of one to two metres radius, not on the spot) and stops and starts on a slope. `run turn back left` is the only clip made rather than found: CMU's best left turn-back runs on into a figure of eight, so it is the right one mirrored (`mirrorBvh` in the importer). The CMU takes start with a rest-pose frame; these clips drop it.
 
 ## Library animals (WildMesh3D, private)
 
