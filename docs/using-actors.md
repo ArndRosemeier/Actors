@@ -242,6 +242,41 @@ The plan is applied where the body lives:
 
 What may look wrong: long legs slide their feet (no foot planting), held weapons keep their size, and a giant needs room.
 
+## Locomotion for motion matching (0.38.0)
+
+The human pack has a small motion-matching database: 30 CMU motion capture takes of people walking and running, with starts and stops, turns on the spot, sharp and smooth turns, pivots (turning back on a planted foot), walking backwards and sidestepping. Their category is "Motion matching" and they are named `locomotion <CMU id>`, e.g. `locomotion 69_13`. Each is a whole take with its root motion (in hip heights, like every clip; the take starts at the origin facing +Z), not looped and not cut, because motion matching searches every frame.
+
+Every one of these clips carries `def.motion` (`ClipMotion` in `@actors/core`):
+
+- `contacts`: one digit per frame, which feet are planted (0 none, 1 left, 2 right, 3 both), for foot locking and for the foot features of the search.
+- `events`: what happens where (`LocomotionEvent`): `"start"`, `"stop"`, `"turn in place"`, `"turn"` (under 120 degrees while moving) and `"pivot"` (120 degrees or more, or a turn so slow it nearly stops), each with `from` and `to` frames (`to` exclusive), the facing change `angle` in degrees (+ = left), `speed` in hip heights per second, `gait` (`"walk"` or `"run"`) and, for starts, stops and turns on the spot, the `foot` that moves first or comes down last.
+
+Everything is found from the motion (hip speed, facing, feet), not hand-marked; the importer logs what it found per take.
+
+For games that play clips instead of matching, the best instance of each kind is also cut out as a named clip (same category, the same `motion` annotation, a one-sentence `description` with its angle, speed and leading foot). Each keeps its root motion, travel and heading change alike, and begins and ends in a real stand or a steady gait: half a second of standing before a start, after a stop and around a turn on the spot, and half a second of walking or running ending on a heel strike around turns and pivots (the run turns and the walk stop are whole short takes, and the sprinter's start ends while still speeding up, where its take ends). Bones keep `_l`/`_r` names and the pelvis carries the root, so they can be mirrored.
+
+| Clip | What | Source |
+| --- | --- | --- |
+| `walk start`, `walk stop` | standing into a walk and back, straight ahead (about 1 m/s) | CMU 69_01, 16_33 |
+| `run start`, `run stop` | a sprinter's start (to about 6 m/s); a sudden stop from a jog (about 3 m/s) | CMU 143_03, 16_57 |
+| `turn left 90`, `turn right 90` | a quarter turn on the spot | CMU 69_16, 69_18 |
+| `turn left 180`, `turn right 180` | turning round on the spot (two quarter turns in one go) | CMU 69_16, 69_18 |
+| `pivot left`, `pivot right` | walking, turning back on a planted foot, walking on | CMU 69_06 |
+| `walk turn left`, `walk turn right` | a sharp quarter turn while walking | CMU 16_17, 69_12 |
+| `run turn left`, `run turn right` | a sharp quarter turn while running | CMU 16_41, 16_43 |
+
+```ts
+const takes = runtime.clips.filter((c) => c.category === "Motion matching" && c.name.startsWith("locomotion "));
+for (const def of takes) {
+  const clip = await runtime.loadClip(def.name);
+  const { contacts, events } = def.motion!;
+  // build the search features (foot positions and velocities, hip velocity, future trajectory) from clip frames
+}
+const stop = await runtime.loadClip("walk stop"); // or play a transition as a clip
+```
+
+Not in the CMU data, so not here: a start or stop at a jog, turns on the spot while running, and stops and starts on a slope. The CMU takes start with a rest-pose frame; these clips drop it.
+
 ## Library animals (WildMesh3D, private)
 
 Besides the generated animals, Actors can load 100 ready-made, rigged and animated animals (64 realistic, 36 stylized: wolf, fox, bears, big cats, deer, horse, cow, elephant, birds, fish, ...; 3,744 clips). They are licensed for Arnd's projects only, so the models are **not** in Actors, its releases or its Pages site: they live in the private repository [ArndRosemeier/PrivateAssets](https://github.com/ArndRosemeier/PrivateAssets) (`wildmesh3d/<id>/<id>.glb`). Actors has the loader and a catalogue of names and facts; the [library page](https://arndrosemeier.github.io/Actors/library.html) lists every animal with its clips.

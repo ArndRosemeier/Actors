@@ -209,12 +209,44 @@ export interface ClipDef {
   category?: string;
   /** Longer human-readable description (e.g. the mocap session notes). */
   description?: string;
+  /** For locomotion clips (category "Motion matching"): planted feet and labelled events per frame. */
+  motion?: ClipMotion;
   /**
    * Data layout. "f32" (default): interleaved per frame as described at `file`.
    * "i16": all frames' quaternions as int16 (value / 32767), followed by all
    * frames' root translations as f32.
    */
   encoding?: "f32" | "i16";
+}
+
+/**
+ * Something a locomotion clip does over a range of frames. Angles in degrees (+ = left, the
+ * facing change over the range), speeds in hip heights per second (the clip's top speed for
+ * starts, stops and turns on the spot; the mean speed for turns and pivots).
+ */
+export interface LocomotionEvent {
+  /**
+   * "start": standing into a walk or run. "stop": walking or running to standing. "turn in place":
+   * turning on the spot. "turn": a turn of under 120 degrees while moving. "pivot": turning back
+   * (120 degrees or more) on a planted foot, or a turn so slow it nearly stops.
+   */
+  kind: "start" | "stop" | "turn in place" | "turn" | "pivot";
+  /** First frame. */
+  from: number;
+  /** Frame after the last. */
+  to: number;
+  angle?: number;
+  speed?: number;
+  gait?: "walk" | "run";
+  /** Starts: the foot that steps first. Stops: the foot that comes down last. Turns on the spot: the foot that moves first. */
+  foot?: "left" | "right";
+}
+
+/** Annotations of a locomotion clip, for motion matching and for picking starts, stops and turns. */
+export interface ClipMotion {
+  /** One digit per frame: 0 no foot planted, 1 left, 2 right, 3 both. */
+  contacts: string;
+  events: LocomotionEvent[];
 }
 
 /** A large clip collection kept out of the manifest, loaded on demand (see ActorRuntime.loadClipLibrary). */
