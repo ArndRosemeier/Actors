@@ -784,14 +784,17 @@ export function crowdPieces(actor: ThreeActor, options: { eyeColor?: THREE.Color
   return out;
 }
 
+/** How far above a skirt's hem the legs under it are kept, m (a stride lifts the hem off the shin). */
+const HEM_KEEP = 0.12;
 /** Thighs and calves: what a skirt hangs over. */
 const LEG_BONE = /^(thigh|calf)_/;
 
 /**
  * A figure's skirts and coat tails are merged and follow the bones as they are baked, without the leg
  * colliders a full character's cloth has, so in a stride or a wide stance the legs came out through them.
- * Everything else that a skirt hangs over (the legs, hose, boot tops: vertices that follow a thigh or a
- * calf, above the lowest hem) is cut away: under a skirt nothing shows anyway.
+ * The body's legs where a skirt hangs over them (vertices that follow a thigh or a calf, a hand's breadth
+ * above its lowest hem and higher) are cut away: under a skirt nothing shows anyway. The shins just above
+ * the hem stay, so a boot never stands apart from the leg in a stride, and garments (hose, boots) stay.
  */
 export function hideUnderSkirts(actor: Pick<ThreeActor, "runtime">, pieces: CrowdPiece[]): void {
   const manifest = actor.runtime.manifest, bones = manifest.skeleton?.bones.map((b) => b.name) ?? [];
@@ -802,10 +805,9 @@ export function hideUnderSkirts(actor: Pick<ThreeActor, "runtime">, pieces: Crow
   let hem = Infinity;
   for (const p of pieces) if (p.role === "garment" && skirted(p.name)) for (let i = 1; i < p.positions.length; i += 3) hem = Math.min(hem, p.positions[i]);
   if (hem === Infinity) return;
-  // (A hair's breadth above the hem: the leg goes on below it.)
-  const cut = hem + 0.03;
+  const cut = hem + HEM_KEEP;
   for (const p of pieces) {
-    if ((p.role !== "body" && p.role !== "garment") || skirted(p.name)) continue;
+    if (p.role !== "body") continue;
     for (let v = 0; v < p.clip.length; v++) {
       if (p.positions[v * 3 + 1] <= cut) continue;
       let most = 0, bone = -1;

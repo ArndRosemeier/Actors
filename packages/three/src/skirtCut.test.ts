@@ -17,12 +17,14 @@ const actor = {
 } as never;
 
 describe("crowd figures under a skirt", () => {
-  it("cut the legs above the hem, keep them below it, and keep hands and the skirt itself", () => {
+  it("cut the legs a hand's breadth above the hem, keep them below that, and keep hands, garments and the skirt itself", () => {
     const skirt = piece("skirt", "garment", [[0.9, 0], [0.4, 1]]);
-    const body = piece("body", "body", [[0.7, 1], [0.5, 2], [0.2, 2], [0.7, 3], [1.0, 0]]);
-    hideUnderSkirts(actor, [skirt, body]);
-    expect([...body.clip]).toEqual([-1, -1, 1, 1, 1]);
+    const body = piece("body", "body", [[0.7, 1], [0.6, 2], [0.45, 2], [0.2, 2], [0.7, 3], [1.0, 0]]);
+    const hose = piece("hose", "garment", [[0.7, 1]]);
+    hideUnderSkirts(actor, [skirt, body, hose]);
+    expect([...body.clip]).toEqual([-1, -1, 1, 1, 1, 1]);
     expect([...skirt.clip]).toEqual([1, 1]);
+    expect([...hose.clip]).toEqual([1]);
   });
   it("leave a figure without a skirt as it is", () => {
     const shirt = piece("shirt", "garment", [[1.2, 0]]);
