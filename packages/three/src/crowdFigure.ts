@@ -760,6 +760,7 @@ export function crowdPieces(actor: ThreeActor, options: { eyeColor?: THREE.Color
       indices: Uint32Array.from(tris), hairMap: hair > 0 ? actor.crowdHairMaps[hair - 1] ?? null : null,
     });
   }
+  hideUnderSkirts(actor, out);
   // The eyes are their own mesh even at the crowd level (the crowd body has open sockets).
   const eye = new THREE.Color(options.eyeColor ?? "#3a302a");
   for (const [name, mesh] of actor.meshes) {
@@ -781,4 +782,35 @@ export function crowdPieces(actor: ThreeActor, options: { eyeColor?: THREE.Color
     });
   }
   return out;
+}
+
+/** Thighs and calves: what a skirt hangs over. */
+const LEG_BONE = /^(thigh|calf)_/;
+
+/**
+ * A figure's skirts and coat tails are merged and follow the bones as they are baked, without the leg
+ * colliders a full character's cloth has, so in a stride or a wide stance the legs came out through them.
+ * Everything else that a skirt hangs over (the legs, hose, boot tops: vertices that follow a thigh or a
+ * calf, above the lowest hem) is cut away: under a skirt nothing shows anyway.
+ */
+export function hideUnderSkirts(actor: Pick<ThreeActor, "runtime">, pieces: CrowdPiece[]): void {
+  const manifest = actor.runtime.manifest, bones = manifest.skeleton?.bones.map((b) => b.name) ?? [];
+  const skirted = (name: string): boolean => {
+    const src = actor.runtime.meshes.find((m) => m.def.name === name)?.def.source;
+    return src?.kind === "proxy" && !!manifest.proxies.find((p) => p.name === src.proxy)?.legBlend;
+  };
+  let hem = Infinity;
+  for (const p of pieces) if (p.role === "garment" && skirted(p.name)) for (let i = 1; i < p.positions.length; i += 3) hem = Math.min(hem, p.positions[i]);
+  if (hem === Infinity) return;
+  // (A hair's breadth above the hem: the leg goes on below it.)
+  const cut = hem + 0.03;
+  for (const p of pieces) {
+    if ((p.role !== "body" && p.role !== "garment") || skirted(p.name)) continue;
+    for (let v = 0; v < p.clip.length; v++) {
+      if (p.positions[v * 3 + 1] <= cut) continue;
+      let most = 0, bone = -1;
+      for (let k = 0; k < 4; k++) if (p.weights[v * 4 + k] > most) { most = p.weights[v * 4 + k]; bone = p.joints[v * 4 + k]; }
+      if (bone >= 0 && LEG_BONE.test(bones[bone] ?? "")) p.clip[v] = -1;
+    }
+  }
 }
