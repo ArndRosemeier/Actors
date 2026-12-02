@@ -787,14 +787,15 @@ export function crowdPieces(actor: ThreeActor, options: { eyeColor?: THREE.Color
 /** How far above a skirt's hem the legs under it are kept, m (a stride lifts the hem off the shin). */
 const HEM_KEEP = 0.12;
 /** Thighs and calves: what a skirt hangs over. */
-const LEG_BONE = /^(thigh|calf)_/;
+const LEG_BONE = /^(thigh|calf)_/, THIGH_BONE = /^thigh_/;
 
 /**
  * A figure's skirts and coat tails are merged and follow the bones as they are baked, without the leg
  * colliders a full character's cloth has, so in a stride or a wide stance the legs came out through them.
  * The body's legs where a skirt hangs over them (vertices that follow a thigh or a calf, a hand's breadth
  * above its lowest hem and higher) are cut away: under a skirt nothing shows anyway. The shins just above
- * the hem stay, so a boot never stands apart from the leg in a stride, and garments (hose, boots) stay.
+ * the hem stay, so a boot never stands apart from the leg in a stride; of garments, only what follows a
+ * thigh is cut (hose under a tunic's skirt), so boots stay on.
  */
 export function hideUnderSkirts(actor: Pick<ThreeActor, "runtime">, pieces: CrowdPiece[]): void {
   const manifest = actor.runtime.manifest, bones = manifest.skeleton?.bones.map((b) => b.name) ?? [];
@@ -807,12 +808,13 @@ export function hideUnderSkirts(actor: Pick<ThreeActor, "runtime">, pieces: Crow
   if (hem === Infinity) return;
   const cut = hem + HEM_KEEP;
   for (const p of pieces) {
-    if (p.role !== "body") continue;
+    if ((p.role !== "body" && p.role !== "garment") || skirted(p.name)) continue;
+    const legs = p.role === "body" ? LEG_BONE : THIGH_BONE;
     for (let v = 0; v < p.clip.length; v++) {
       if (p.positions[v * 3 + 1] <= cut) continue;
       let most = 0, bone = -1;
       for (let k = 0; k < 4; k++) if (p.weights[v * 4 + k] > most) { most = p.weights[v * 4 + k]; bone = p.joints[v * 4 + k]; }
-      if (bone >= 0 && LEG_BONE.test(bones[bone] ?? "")) p.clip[v] = -1;
+      if (bone >= 0 && legs.test(bones[bone] ?? "")) p.clip[v] = -1;
     }
   }
 }
