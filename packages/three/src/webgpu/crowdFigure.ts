@@ -110,11 +110,13 @@ export function createNodeCrowdFigureMaterial(figures: CrowdFigures): MeshStanda
   col = colour(CROWD_SLOT.hair, CROWD_ROW.hair, col);
   for (let t = 0; t < 3; t++) col = colour(CROWD_SLOT.tint + t, CROWD_ROW.tints + t, col);
   // Drawn from both sides (inward-wound pieces such as buttons and neckerchief tails show too); insides are dark.
-  const colorNode = vec4(select(faceDirection.greaterThan(0), varying(col), vec3(0.05, 0.03, 0.03)), 1);
+  // Not hair: its cards are in twice, once turned round, so each side has a face of its own; the dark back of
+  // the other one lay on it and fought it, and hair came out nearly black.
+  const hair = info.w;
+  const colorNode = vec4(select(faceDirection.greaterThan(0).or(hair.greaterThan(0.5)), varying(col), vec3(0.05, 0.03, 0.03)), 1);
 
   // Cuts: hems (interpolated hem value below 0), hair cards by their texture's alpha, and the fade's dither.
   const uvS = uv();
-  const hair = info.w;
   // Only hair fragments sample, and only their own texture (explicit gradients: allowed inside the branch).
   const gx = dFdx(uvS).toVar(), gy = dFdy(uvS).toVar();
   const maps = Array.from({ length: CROWD_HAIR_MAPS }, (_, i) => {
