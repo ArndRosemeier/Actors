@@ -40,7 +40,7 @@ export interface CrowdSpec extends Omit<CrowdFiguresOptions, "capacity"> {
  *
  * ```ts
  * const figures = await buildCrowdFigures(character, {
- *   material: createNodeCrowdFigureMaterial,
+ *   surface, // the game's @futuremagic/stage Surface
  *   builds: { lean: { gender: 1, muscle: 0.6, weight: 0.35 }, stocky: { gender: 1, muscle: 0.75, weight: 0.6 } },
  *   kinds: [{ id: "seaman-lean", build: "lean", look: { outfit: [...] }, options: ["navy-round-hat", "hair-short02"], tints: [["navy-slops"]] }],
  *   clips: ["idle", "walk"],

@@ -70,7 +70,7 @@ for (const p of pkgs) {
     platform: "neutral",
     target: "es2022",
     sourcemap: true,
-    external: ["three", "three/*", "@actors/*"],
+    external: ["three", "three/*", "@actors/*", "@futuremagic/*"],
     logLevel: "warning",
   });
 

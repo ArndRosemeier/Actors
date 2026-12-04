@@ -6,8 +6,8 @@
  * figure is the crowd level's merged mesh (`LodDef.merge`: body, garments and hair in one draw)
  * baked once per *kind* (a build in an outfit) in its bind pose, and drawn as instances:
  *
- * - **Builds** (`addBuild`): a body shape. Its clips are baked once into a pose atlas (a float
- *   array texture: per frame, the skinning matrix of each bone the crowd level keeps), so every man
+ * - **Builds** (`addBuild`): a body shape. Its clips are baked once into the game's pose atlas
+ *   (per frame, the skinning matrix of each bone the crowd level keeps), so every man
  *   of every kind on that build animates on the GPU from the same rows, at no CPU cost a man.
  *   The bones and clips are the full character's own (`ThreeActor.toThreeClip`), so a full
  *   character and a crowd figure playing the same clip at the same time stand in the same pose.
@@ -20,30 +20,31 @@
  *   so nothing is sorted). A man can also take a pose from outside (`pose`, `poseFrom`: a procedural
  *   climb, a full character's skeleton) through a few live rows of the atlas.
  *
- * Everything per man lives in one float texture (`TEXELS` texels a man), rewritten by `update` each
- * frame; the material (`createNodeCrowdFigureMaterial` in `@actors/three/webgpu`) reads the man's row
- * by instance index, the bones' rows from the atlas, and skins the figure itself.
+ * They are drawn by the game's surface (`@futuremagic/stage` `Surface`: the one shader for every solid
+ * thing): a kind is a `SurfaceDraw`, a man its instance (his place, his two poses and his opacity),
+ * his colours and the pieces he shows a row of the surface's palette, the builds' clips and live poses
+ * frames of its pose atlas, the hair cards' textures layers of its albedo array. `update` writes them
+ * each frame. So people cost no shader of their own.
  */
 import * as THREE from "three";
+import { AT, INSTANCE_STRIDE, PALETTE_TEXELS, writePose, type Surface, type SurfaceDraw } from "@futuremagic/stage";
 import { lodBoneMap, type Pose } from "@actors/core";
 import type { PlayableClip, ThreeActor } from "./index";
 
-/** Texels (RGBA float) of one man in the instance texture. */
-export const CROWD_TEXELS = 10;
-/** Texel of each field in a man's row (see the material). */
-export const CROWD_ROW = { matrix: 0, poseA: 3, poseB: 4, skin: 5, hair: 6, tints: 7 } as const;
-/** Colour slot of a figure vertex (attribute `crowdFigure`.x): its baked colour, the man's skin, hair, or one of his three garment-group colours. */
+/** Colour slot of a figure vertex (the surface's `slot`): its baked colour, the man's skin, hair, or one of his three garment-group colours. */
 export const CROWD_SLOT = { baked: 0, skin: 1, hair: 2, tint: 3 } as const;
 /** Most garment groups a kind recolours per man. */
 export const CROWD_TINTS = 3;
-/** Most hair textures (alpha-cut cards) in one kind. */
-export const CROWD_HAIR_MAPS = 4;
 /** Most optional pieces in one kind (bits of a float, exact to 24). */
 export const CROWD_OPTIONS = 20;
 /** The bind pose, baked with every build as a one-frame clip (what a man playing nothing stands in). */
 export const CROWD_BIND = "(bind)";
-/** Frames (atlas rows) per layer of the pose atlas. */
-export const CROWD_ATLAS_ROWS = 256;
+/** Alpha below which a hair card's texel is cut (as the crowd level's hair). */
+const HAIR_CUT = 0.35;
+/** The colour of a piece's inside (its back faces), linear: dark, as the inside of a sleeve. */
+const INSIDE = [0.05, 0.03, 0.03] as const;
+/** The looks every figure's pieces take (white: the colour is the vertex's or the man's), by role. */
+const LOOKS = { body: "crowd skin", eyes: "crowd eye", cloth: "crowd cloth" } as const;
 
 /** One piece of a figure: a vertex range of a crowd mesh (or an extra mesh), in the bind pose of its build. */
 export interface CrowdPiece {
@@ -82,7 +83,7 @@ export interface CrowdBuild {
   readonly inverses: Float32Array;
   /** Lowest point of the body below the root: the figure's feet stand at the man's origin. */
   readonly ground: number;
-  /** Clips by name: first atlas frame (set when the atlas is laid out), frame count and seconds. */
+  /** Clips by name: first atlas frame, frame count and seconds. */
   readonly clips: Map<string, { frames: Float32Array; first: number; count: number; duration: number; loop: boolean }>;
 }
 
@@ -90,12 +91,14 @@ export interface CrowdBuild {
 export interface CrowdKind {
   readonly name: string;
   readonly build: CrowdBuild;
+  /** Its instances on the surface, and their mesh. */
+  readonly draw: SurfaceDraw;
   readonly mesh: THREE.Mesh;
   /** Optional piece names: bit `i` of a man's `show` mask is `options[i]`. */
   readonly options: string[];
-  /** Hair textures the figure's cards are cut by (`crowdFigure`.w - 1). */
+  /** Hair textures the figure's cards are cut by (each a layer of the surface's albedo array). */
   readonly hairMaps: THREE.Texture[];
-  /** First row in the instance texture, and the most men of this kind. */
+  /** Its first row of the figures' palette rows, and the most men of this kind. */
   readonly first: number;
   readonly max: number;
   /** Men of this kind, in row order. */
@@ -170,8 +173,8 @@ export interface CrowdFiguresOptions {
   liveSlots?: number;
   /** Clips are baked at this many frames a second; the GPU interpolates between them. Default 30. */
   fps?: number;
-  /** The figures' material, shared by every kind (`createNodeCrowdFigureMaterial` from `@actors/three/webgpu`). */
-  material: (figures: CrowdFigures) => THREE.Material;
+  /** The game's surface (`@futuremagic/stage`), which draws every kind. */
+  surface: Surface;
 }
 
 export interface CrowdKindOptions {
@@ -194,34 +197,31 @@ export class CrowdFigures {
   readonly object = new THREE.Group();
   readonly builds = new Map<string, CrowdBuild>();
   readonly kinds = new Map<string, CrowdKind>();
-  /** Per man, `CROWD_TEXELS` texels: his place, poses, colours and pieces (see `CROWD_ROW`). */
-  readonly instances: THREE.DataTexture;
-  /** Bone matrices of every baked frame and live pose, three texels a bone (rows of a 3x4 matrix); `CROWD_ATLAS_ROWS` frames a layer. */
-  atlas: THREE.DataArrayTexture;
-  /** Atlas bones a frame (the most any build keeps). */
-  atlasBones = 0;
+  readonly surface: Surface;
   readonly fps: number;
   readonly capacity: number;
   readonly liveSlots: number;
-  readonly material: THREE.Material;
+  /** The first of the figures' `capacity` palette rows, and of their `liveSlots` atlas frames for live poses. */
+  readonly paletteFirst: number;
+  readonly liveFirst: number;
+  /** Atlas frames the builds' clips take. */
+  private bakedFrames = 0;
   private rows = 0;
-  private atlasDirty = true;
-  private liveFirst = 0;
   private readonly freeLive: number[] = [];
-  private readonly liveLayers = new Set<number>();
+  /** Hair maps whose layers wait for their images. */
+  private readonly hairToDraw: { layer: number; map: THREE.Texture }[] = [];
 
   constructor(options: CrowdFiguresOptions) {
     this.capacity = options.capacity ?? 512;
     this.liveSlots = options.liveSlots ?? 64;
     this.fps = options.fps ?? 30;
+    this.surface = options.surface;
     this.object.name = "crowd figures";
-    const data = new Float32Array(CROWD_TEXELS * this.capacity * 4);
-    this.instances = new THREE.DataTexture(data, CROWD_TEXELS, this.capacity, THREE.RGBAFormat, THREE.FloatType);
-    nearest(this.instances);
-    this.instances.needsUpdate = true;
-    this.atlas = emptyAtlas();
+    this.paletteFirst = this.surface.palette.alloc(this.capacity);
+    this.liveFirst = this.surface.atlas.alloc(this.liveSlots);
     for (let i = this.liveSlots - 1; i >= 0; i--) this.freeLive.push(i);
-    this.material = options.material(this);
+    const looks = this.surface.looks;
+    for (const name of Object.values(LOOKS)) if (!looks.has(name)) looks.add({ name, color: "#ffffff", roughness: 0.8 });
   }
 
   /**
@@ -289,13 +289,22 @@ export class CrowdFigures {
       mixer.uncacheClip(three);
       build.clips.set(clipName, { frames, first: 0, count, duration: three.duration, loop });
     }
+    // Into the surface's pose atlas, a frame a row.
+    let frames = 0;
+    for (const c of build.clips.values()) frames += c.count;
+    let at = this.surface.atlas.alloc(frames);
+    this.bakedFrames += frames;
+    for (const c of build.clips.values()) {
+      c.first = at;
+      for (let f = 0; f < c.count; f++) this.surface.atlas.writeFrame(at + f, c.frames.subarray(f * bones.length * 12, (f + 1) * bones.length * 12));
+      at += c.count;
+    }
     actor.bones.slice(0, n).forEach((b, i) => {
       b.position.copy(saved[i][0]);
       b.quaternion.copy(saved[i][1]);
     });
     root.updateMatrixWorld(true);
     this.builds.set(name, build);
-    this.atlasDirty = true;
     return build;
   }
 
@@ -312,67 +321,45 @@ export class CrowdFigures {
     const optionNames = [...(options.options ?? [])].filter((o) => pieces.some((p) => p.name === o));
     if (optionNames.length > CROWD_OPTIONS) throw new Error(`addKind: at most ${CROWD_OPTIONS} options`);
     const hairMaps: THREE.Texture[] = [];
-    let vertices = 0, indexCount = 0;
-    for (const p of pieces) {
-      vertices += p.positions.length / 3;
-      indexCount += p.indices.length;
-      if (p.hairMap && !hairMaps.includes(p.hairMap)) hairMaps.push(p.hairMap);
-    }
-    if (hairMaps.length > CROWD_HAIR_MAPS) throw new Error(`addKind: at most ${CROWD_HAIR_MAPS} hair textures in a kind`);
-    const position = new Float32Array(vertices * 3), normal = new Float32Array(vertices * 3), uv = new Float32Array(vertices * 2);
-    const color = new Uint8Array(vertices * 4), joints = new Uint16Array(vertices * 4), weights = new Float32Array(vertices * 4);
-    const info = new Float32Array(vertices * 4);
-    const index = vertices > 65535 ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
-    let at = 0, ai = 0;
-    for (const p of pieces) {
+    const surfacePieces = pieces.map((p) => {
       const count = p.positions.length / 3;
-      position.set(p.positions, at * 3);
-      normal.set(p.normals, at * 3);
-      uv.set(p.uv, at * 2);
       const group = (options.tints ?? []).findIndex((g) => g.includes(p.name));
       const option = optionNames.indexOf(p.name);
-      const hair = p.hairMap ? hairMaps.indexOf(p.hairMap) + 1 : 0;
+      if (p.hairMap && !hairMaps.includes(p.hairMap)) hairMaps.push(p.hairMap);
+      const slot = new Float32Array(count), part = new Float32Array(count).fill(option + 1), joints = new Float32Array(count * 4);
       for (let i = 0; i < count; i++) {
-        const v = at + i;
-        for (let k = 0; k < 3; k++) color[v * 4 + k] = Math.round(THREE.MathUtils.clamp(linearToSrgb(p.colors[i * 3 + k]), 0, 1) * 255);
-        color[v * 4 + 3] = 255;
-        const slot = p.skin[i] > 0.5 ? CROWD_SLOT.skin : p.role === "hair" ? CROWD_SLOT.hair : group >= 0 && group < CROWD_TINTS ? CROWD_SLOT.tint + group : CROWD_SLOT.baked;
-        info[v * 4] = slot;
-        info[v * 4 + 1] = option + 1;
-        info[v * 4 + 2] = p.clip[i];
-        info[v * 4 + 3] = hair;
+        slot[i] = p.skin[i] > 0.5 ? CROWD_SLOT.skin : p.role === "hair" ? CROWD_SLOT.hair : group >= 0 && group < CROWD_TINTS ? CROWD_SLOT.tint + group : CROWD_SLOT.baked;
         for (let k = 0; k < 4; k++) {
           const j = p.joints[i * 4 + k];
           // Bones the pack skeleton does not have (eye bones, add-on chains) follow the head.
-          joints[v * 4 + k] = j < b.boneOf.length ? b.boneOf[j] : b.boneOf[Math.max(0, b.names.indexOf("head"))];
-          weights[v * 4 + k] = p.weights[i * 4 + k];
+          joints[i * 4 + k] = j < b.boneOf.length ? b.boneOf[j] : b.boneOf[Math.max(0, b.names.indexOf("head"))];
         }
       }
-      for (let i = 0; i < p.indices.length; i++) index[ai++] = p.indices[i] + at;
-      at += count;
-    }
-    const g = new THREE.InstancedBufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(position, 3));
-    g.setAttribute("normal", new THREE.BufferAttribute(normal, 3));
-    g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
-    // sRGB bytes, read back as linear in the shader (sRGB keeps the dark cloth colours apart in 8 bits).
-    g.setAttribute("color", new THREE.BufferAttribute(color, 4, true));
-    g.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(joints, 4));
-    g.setAttribute("skinWeight", new THREE.BufferAttribute(weights, 4));
-    g.setAttribute("crowdFigure", new THREE.BufferAttribute(info, 4));
-    g.setIndex(new THREE.BufferAttribute(index, 1));
-    g.instanceCount = 0;
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 0);
-    g.boundingBox = new THREE.Box3();
-    const mesh = new THREE.Mesh(g, this.material);
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(p.positions, 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(p.normals, 3));
+      g.setAttribute("uv", new THREE.BufferAttribute(p.uv, 2));
+      g.setAttribute("color", new THREE.BufferAttribute(p.colors, 3));
+      g.setAttribute("keep", new THREE.BufferAttribute(p.clip, 1));
+      g.setAttribute("slot", new THREE.BufferAttribute(slot, 1));
+      g.setAttribute("part", new THREE.BufferAttribute(part, 1));
+      g.setAttribute("skinIndex", new THREE.BufferAttribute(joints, 4));
+      g.setAttribute("skinWeight", new THREE.BufferAttribute(p.weights, 4));
+      g.setIndex(new THREE.BufferAttribute(p.indices, 1));
+      // Hair cards are in twice already, once turned round; everything else shows its dark inside from behind.
+      return p.hairMap ? { geometry: g, look: this.hairLook(p.hairMap) } : { geometry: g, look: this.surface.looks.id(p.role === "body" ? LOOKS.body : p.role === "eyes" ? LOOKS.eyes : LOOKS.cloth), twoSided: { inside: INSIDE } };
+    });
+    const draw = this.surface.draw(surfacePieces, max);
+    const mesh = draw.mesh;
+    mesh.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 0);
+    mesh.geometry.boundingBox = new THREE.Box3();
+    mesh.frustumCulled = true;
     mesh.name = `crowd figure ${name}`;
     mesh.castShadow = options.castShadow ?? true;
     mesh.receiveShadow = true;
     mesh.visible = false;
-    const bytes = [position, normal, uv, color, joints, weights, info, index].reduce((s, a) => s + a.byteLength, 0);
-    const kind: CrowdKind = { name, build: b, mesh, options: optionNames, hairMaps, first: this.rows, max, men: [], bytes };
-    // What the shared material reads per draw (see createNodeCrowdFigureMaterial): its first row and hair textures.
-    mesh.userData.crowdFigure = kind;
+    const bytes = new Set(Object.values(mesh.geometry.attributes).map((a) => (a as THREE.InterleavedBufferAttribute).data)).values().next().value!.array.byteLength;
+    const kind: CrowdKind = { name, build: b, draw, mesh, options: optionNames, hairMaps, first: this.rows, max, men: [], bytes };
     this.rows += max;
     this.kinds.set(name, kind);
     this.object.add(mesh);
@@ -468,7 +455,6 @@ export class CrowdFigures {
       this.startFade(man, man.clip, options.fade ?? 0);
     } else if (man.from === "live") man.from = null;
     man.clip = null;
-    this.ensureAtlas();
     const b = man.kind.build;
     const actor = "bones" in source ? source : null;
     const pose = actor ? null : (source as Pose);
@@ -482,14 +468,12 @@ export class CrowdFigures {
       if (i === pose!.rootIndex) pos.fromArray(pose!.root);
       else pos.fromArray(b.restPositions, i * 3);
     });
-    const data = this.atlas.image.data as unknown as Float32Array;
     const frame = this.liveFirst + man.live;
     b.bones.forEach((i, k) => {
       _m.fromArray(world, i * 16).multiply(_r.fromArray(b.inverses, i * 16));
       _m.elements[13] += b.ground;
-      writeRows(_m, data, (frame * this.atlasBones + k) * 12);
+      this.surface.atlas.write(frame, k, _m);
     });
-    this.liveLayers.add(Math.floor(frame / CROWD_ATLAS_ROWS));
   }
 
   /** Copies a full character's pose onto a man (see `pose`), e.g. right before it hands him back to the crowd. */
@@ -506,17 +490,15 @@ export class CrowdFigures {
     } else man.rate = Math.abs(man.target - man.opacity) / seconds;
   }
 
-  /** Advances every man's clip and fades by `dt` seconds and writes their rows (once a frame, after placing them). */
+  /** Advances every man's clip and fades by `dt` seconds and writes their instances and palette rows (once a frame, after placing them). */
   update(dt: number): void {
-    this.ensureAtlas();
-    const data = this.instances.image.data as unknown as Float32Array;
     for (const kind of this.kinds.values()) {
-      const g = kind.mesh.geometry as THREE.InstancedBufferGeometry;
-      g.instanceCount = kind.men.length;
+      const g = kind.mesh.geometry;
+      kind.draw.count = kind.men.length;
       _box.makeEmpty();
       for (const man of kind.men) {
         this.step(man, dt);
-        this.write(man, data, (kind.first + man.row) * CROWD_TEXELS * 4);
+        this.write(man);
         _box.expandByPoint(_p.setFromMatrixPosition(man.matrix));
       }
       // Culling: a sphere round every man (a body reaches about 1.2 m from its feet, more with arms up).
@@ -525,29 +507,24 @@ export class CrowdFigures {
         _box.getBoundingSphere(g.boundingSphere!);
         g.boundingBox!.copy(_box);
       }
+      kind.draw.send();
     }
-    this.instances.needsUpdate = true;
-    if (this.liveLayers.size) {
-      for (const l of this.liveLayers) this.atlas.addLayerUpdate(l);
-      this.liveLayers.clear();
-      this.atlas.needsUpdate = true;
-    }
+    this.surface.palette.send();
+    this.surface.atlas.send();
+    if (this.hairToDraw.length) this.drawHair();
   }
 
-  /** Bytes the figures hold: kinds' geometry, the atlas, the instance rows (textures the hair cards share with full characters are not counted). */
+  /** Bytes the figures hold: kinds' geometry, their atlas frames, their instances and palette rows (textures the hair cards share with full characters are not counted). */
   memory(): { geometry: number; atlas: number; instances: number } {
-    this.ensureAtlas();
     let geometry = 0;
     for (const k of this.kinds.values()) geometry += k.bytes;
-    return { geometry, atlas: (this.atlas.image.data as unknown as Float32Array).byteLength, instances: (this.instances.image.data as unknown as Float32Array).byteLength };
+    const frames = this.bakedFrames + this.liveSlots;
+    return { geometry, atlas: frames * this.surface.atlas.maxBones * 48, instances: this.capacity * (INSTANCE_STRIDE * 4 + PALETTE_TEXELS * 16) };
   }
 
-  /** Frees the GPU side (geometries, textures, the material). */
+  /** Frees the kinds' geometry (the surface keeps its tables and material: the game's). */
   dispose(): void {
     for (const k of this.kinds.values()) k.mesh.geometry.dispose();
-    this.atlas.dispose();
-    this.instances.dispose();
-    this.material.dispose();
   }
 
   /** Atlas frame of a clip time (fractional: the material interpolates). */
@@ -580,47 +557,43 @@ export class CrowdFigures {
     }
   }
 
-  private write(man: CrowdMan, data: Float32Array, o: number): void {
-    const e = man.matrix.elements;
-    // Rows of the 3x4 placement (three stores columns).
-    for (let r = 0; r < 3; r++) {
-      data[o + r * 4] = e[r];
-      data[o + r * 4 + 1] = e[4 + r];
-      data[o + r * 4 + 2] = e[8 + r];
-      data[o + r * 4 + 3] = e[12 + r];
-    }
+  /** Writes a man's instance (place, poses, opacity, palette row) and his palette row (colours, pieces shown). */
+  private write(man: CrowdMan): void {
+    const d = man.kind.draw.data, i = man.row, o = i * INSTANCE_STRIDE, row = this.paletteFirst + man.kind.first + man.row;
+    d.set(man.matrix.elements, o + AT.matrix);
+    d[o + AT.row] = row;
     const b = man.kind.build;
     const live = (slot: number): [number, number, number] => [this.liveFirst + slot, this.liveFirst + slot, 0];
     // Pose A is what he plays now, pose B what fades out (weight 1 - blend).
     const none = this.frameAt(b, { name: CROWD_BIND, time: 0, speed: 0 });
     const a = man.clip ? this.frameAt(b, man.clip) : man.live >= 0 ? live(man.live) : none;
     const bf = man.from === "live" ? live(man.live) : man.from ? this.frameAt(b, man.from) : none;
-    const pa = o + CROWD_ROW.poseA * 4, pb = o + CROWD_ROW.poseB * 4;
-    data[pa] = a[0];
-    data[pa + 1] = a[1];
-    data[pa + 2] = a[2];
-    data[pa + 3] = man.from ? 1 - man.blend : 0;
-    data[pb] = bf[0];
-    data[pb + 1] = bf[1];
-    data[pb + 2] = bf[2];
-    data[pb + 3] = man.opacity;
+    writePose(d, i, a[0], a[1], a[2], man.from ? 1 - man.blend : 0, bf[0], bf[1], bf[2]);
+    d[o + AT.opacity] = man.opacity;
     const c = man.colors;
-    const ps = o + CROWD_ROW.skin * 4;
-    data[ps] = c[0];
-    data[ps + 1] = c[1];
-    data[ps + 2] = c[2];
-    data[ps + 3] = man.mask;
-    const ph = o + CROWD_ROW.hair * 4;
-    data[ph] = c[3];
-    data[ph + 1] = c[4];
-    data[ph + 2] = c[5];
-    data[ph + 3] = 0;
-    for (let t = 0; t < CROWD_TINTS; t++) {
-      const pt = o + (CROWD_ROW.tints + t) * 4;
-      data[pt] = c[6 + t * 3];
-      data[pt + 1] = c[7 + t * 3];
-      data[pt + 2] = c[8 + t * 3];
-      data[pt + 3] = 0;
+    this.surface.palette.set(row, { skin: c.subarray(0, 3), hair: c.subarray(3, 6), tints: [c.subarray(6, 9), c.subarray(9, 12), c.subarray(12, 15)], shows: man.mask });
+  }
+
+  /**
+   * The look of hair cards cut by `map`'s alpha: a layer of the surface's albedo array (white: the man's hair colour
+   * shows), drawn once the map's image has loaded (`update`; the cards are clear until then).
+   */
+  private hairLook(map: THREE.Texture): number {
+    const name = `crowd hair ${map.uuid}`, looks = this.surface.looks;
+    if (looks.has(name)) return looks.id(name);
+    const layer = this.surface.albedo.reserve(name);
+    this.hairToDraw.push({ layer, map });
+    return looks.add({ name, color: "#ffffff", roughness: 0.8, albedo: layer, alphaCut: HAIR_CUT });
+  }
+
+  /** Draws the hair maps whose images have loaded into their layers. */
+  private drawHair(): void {
+    for (let k = this.hairToDraw.length - 1; k >= 0; k--) {
+      const { layer, map } = this.hairToDraw[k];
+      const image = map.image as (CanvasImageSource & { width: number; height: number }) | undefined;
+      if (!image?.width) continue;
+      this.surface.albedo.draw(layer, image, true);
+      this.hairToDraw.splice(k, 1);
     }
   }
 
@@ -636,47 +609,6 @@ export class CrowdFigures {
     if (man.live < 0) return;
     this.freeLive.push(man.live);
     man.live = -1;
-  }
-
-  /** Lays the atlas out again after builds were added: every clip's frames, then the live rows. */
-  private ensureAtlas(): void {
-    if (!this.atlasDirty) return;
-    this.atlasDirty = false;
-    let bones = 0, frames = 0;
-    for (const b of this.builds.values()) {
-      bones = Math.max(bones, b.bones.length);
-      for (const c of b.clips.values()) {
-        c.first = frames;
-        frames += c.count;
-      }
-    }
-    this.atlasBones = bones;
-    const bakedLayers = Math.ceil(frames / CROWD_ATLAS_ROWS);
-    this.liveFirst = bakedLayers * CROWD_ATLAS_ROWS;
-    const layers = bakedLayers + Math.ceil(this.liveSlots / CROWD_ATLAS_ROWS);
-    const width = Math.max(1, bones * 3);
-    const data = new Float32Array(width * CROWD_ATLAS_ROWS * Math.max(1, layers) * 4);
-    for (const b of this.builds.values()) {
-      for (const c of b.clips.values()) {
-        for (let f = 0; f < c.count; f++) data.set(c.frames.subarray(f * b.bones.length * 12, (f + 1) * b.bones.length * 12), (c.first + f) * bones * 12);
-      }
-    }
-    // Live rows start in the bind pose (identity skinning, lifted to the feet) of the first build.
-    const ground = this.builds.values().next().value?.ground ?? 0;
-    _m.identity();
-    _m.elements[13] = ground;
-    for (let f = 0; f < this.liveSlots; f++) for (let k = 0; k < bones; k++) writeRows(_m, data, ((this.liveFirst + f) * bones + k) * 12);
-    const old = this.atlas;
-    this.atlas = new THREE.DataArrayTexture(data, width, CROWD_ATLAS_ROWS, Math.max(1, layers));
-    this.atlas.format = THREE.RGBAFormat;
-    this.atlas.type = THREE.FloatType;
-    nearest(this.atlas);
-    this.atlas.needsUpdate = true;
-    this.liveLayers.clear();
-    // The material's atlas node (see createNodeCrowdFigureMaterial) follows the new texture.
-    const node = this.material.userData.crowdAtlas as { value: THREE.Texture } | undefined;
-    if (node) node.value = this.atlas;
-    old.dispose();
   }
 }
 
@@ -694,6 +626,7 @@ function livePose(b: CrowdBuild, set: (i: number, pos: THREE.Vector3, rot: THREE
   return world;
 }
 
+
 /** Writes a matrix's top three rows (12 floats) at `o`. */
 function writeRows(m: THREE.Matrix4, out: Float32Array, o: number): void {
   const e = m.elements;
@@ -703,25 +636,6 @@ function writeRows(m: THREE.Matrix4, out: Float32Array, o: number): void {
     out[o + r * 4 + 2] = e[8 + r];
     out[o + r * 4 + 3] = e[12 + r];
   }
-}
-
-function nearest(t: THREE.Texture): void {
-  t.magFilter = THREE.NearestFilter;
-  t.minFilter = THREE.NearestFilter;
-  t.generateMipmaps = false;
-  t.flipY = false;
-}
-
-function emptyAtlas(): THREE.DataArrayTexture {
-  const t = new THREE.DataArrayTexture(new Float32Array(4), 1, 1, 1);
-  t.type = THREE.FloatType;
-  nearest(t);
-  t.needsUpdate = true;
-  return t;
-}
-
-function linearToSrgb(c: number): number {
-  return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
 }
 
 /**

@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const run = (cmd, args, cwd) => execFileSync(cmd === "npm" && process.env.npm_execpath ? process.execPath : cmd, [...(cmd === "npm" && process.env.npm_execpath ? [process.env.npm_execpath] : []), ...args], { cwd, stdio: "inherit" });
@@ -35,6 +35,8 @@ writeFileSync(
       dependencies: {
         "@actors/generator": `file:${join(root, "release", `actors-generator-${version}.tgz`)}`,
         three: devVersion("three"),
+        // A peer of @actors/three: games bring their own (the AssetGenerator packages), the check the one Actors builds against.
+        "@futuremagic/stage": `file:${join(root, "vendor/assetgenerator/packages/stage")}`,
       },
       devDependencies: {
         "@types/three": devVersion("@types/three"),
@@ -93,10 +95,12 @@ run(process.execPath, [join(app, "node_modules/typescript/bin/tsc"), "-p", "."],
 run(process.execPath, [join(app, "node_modules/vite/bin/vite.js"), "build", "--logLevel", "warn"], app);
 // Import the installed entry points in a fresh process; source aliases hide bundling bugs.
 writeFileSync(join(app, "check-screens.mjs"), readFileSync(join(root, "scripts/release/check-screens.mjs")));
-run(process.execPath, [join(app, "check-screens.mjs")], app);
+// Through tsx: @futuremagic/stage ships TypeScript source, which games load through Vite or tsx, and plain Node refuses under node_modules.
+const node = (script, ...args) => run(process.execPath, ["--import", pathToFileURL(join(root, "node_modules/tsx/dist/loader.mjs")).href, script, ...args], app);
+node(join(app, "check-screens.mjs"));
 const humanPack = join(root, "apps/viewer/public/packs/human/manifest.json");
 if (existsSync(humanPack)) {
   writeFileSync(join(app, "check-sheer.mjs"), readFileSync(join(root, "scripts/release/check-sheer.mjs")));
-  run(process.execPath, [join(app, "check-sheer.mjs"), humanPack], app);
+  node(join(app, "check-sheer.mjs"), humanPack);
 }
 console.log(`consumer app OK: ${app}`);

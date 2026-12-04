@@ -28,6 +28,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true # vendor/assetgenerator: @futuremagic/stage, the surface the crowd figures draw through
       - uses: actions/setup-node@v4
         with:
           node-version: 22

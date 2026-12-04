@@ -12,7 +12,8 @@ import * as THREE from "three";
 import { WebGPURenderer } from "three/webgpu";
 import { Character, type CharacterPatch, type CrowdKindSpec, buildCrowdFigures, characterToCrowd, crowdToCharacter, seededRandom } from "@actors/generator";
 import { type CrowdFigures, type CrowdMan } from "@actors/three";
-import { createNodeCrowdFigureMaterial, nodeMaterials } from "@actors/three/webgpu";
+import { nodeMaterials } from "@actors/three/webgpu";
+import { Surface } from "@futuremagic/stage";
 import HumanWorker from "@actors/human/worker?worker";
 
 const params = new URLSearchParams(location.search);
@@ -121,7 +122,7 @@ for (const navy of ["rn", "fr"]) {
 }
 const clips = ["idle", "walk", "arms folded", "talk", "lean on rail", "interact", "pick up", "crouch"].filter((c) => catalog.animations.some((a) => a.id === c));
 const t1 = performance.now();
-const figures: CrowdFigures = await buildCrowdFigures(workbench, { material: createNodeCrowdFigureMaterial, builds, kinds, clips, fps: Number(params.get("fps") ?? 30) });
+const figures: CrowdFigures = await buildCrowdFigures(workbench, { surface: new Surface(), builds, kinds, clips, fps: Number(params.get("fps") ?? 30) });
 result.buildMs = Math.round(performance.now() - t1);
 result.kinds = figures.kinds.size;
 result.clips = clips.length;
@@ -226,10 +227,11 @@ pool[0]?.object.traverse((o) => {
 result.poolKB = Object.fromEntries(Object.entries(breakdown).sort((a, b) => b[1] - a[1]).slice(0, 12));
 // Vertices and triangles of each kind: all of it, and what one man shows (options he leaves off still run their vertices).
 const kindStats = [...figures.kinds.values()].map((k) => {
-  const g = k.mesh.geometry, info = g.getAttribute("crowdFigure"), index = g.index!;
+  // The surface's layout: triangles unindexed, a vertex's option (part, 0 = always shown) in look.w.
+  const look = k.mesh.geometry.getAttribute("look");
   let optionTris = 0;
-  for (let t = 0; t < index.count; t += 3) if (info.getY(index.getX(t)) > 0) optionTris++;
-  return { kind: k.name, vertices: info.count, triangles: index.count / 3, optionTriangles: optionTris, options: k.options.length };
+  for (let v = 0; v < look.count; v += 3) if (look.getW(v) > 0) optionTris++;
+  return { kind: k.name, vertices: look.count, triangles: look.count / 3, optionTriangles: optionTris, options: k.options.length };
 });
 result.kindSample = kindStats.filter((k) => /seaman-lean|marine-average|captain/.test(k.kind));
 result.trianglesPerMan = Math.round(kindStats.reduce((s2, k) => s2 + (k.triangles - k.optionTriangles), 0) / kindStats.length);
