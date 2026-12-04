@@ -70,14 +70,20 @@ draw everyone else as **crowd figures**: a few bodies baked once (a build in an 
 and colours baked in), drawn as instances and animated on the GPU from the same clips. Node
 materials (three's `WebGPURenderer`) only.
 
+Since 0.40.0 crowd figures draw through the game's **surface** (`Surface` from
+`@futuremagic/stage`, a peer dependency of `@actors/three`): the one shader the game draws every
+solid thing with. Their looks, hair pictures, poses and per-man colours are rows of the surface's
+tables, so crowds add no shader of their own. Pass the game's own `Surface`, not a new one.
+
 ```ts
 import { Character, buildCrowdFigures } from "@actors/generator";
-import { createNodeCrowdFigureMaterial, nodeMaterials } from "@actors/three/webgpu";
+import { nodeMaterials } from "@actors/three/webgpu";
+import { Surface } from "@futuremagic/stage";
 
 // Any character can be the workbench; it is dressed back as it was afterwards.
 const workbench = await Character.load({ pack, renderer, materials: nodeMaterials, worker });
 const figures = await buildCrowdFigures(workbench, {
-  material: createNodeCrowdFigureMaterial,
+  surface, // the game's Surface (new Surface() if it has none yet)
   builds: { lean: { gender: 1, muscle: 0.6, weight: 0.32 }, stocky: { gender: 1, muscle: 0.75, weight: 0.6, height: 0.4 } },
   kinds: [
     // A build in an outfit; hats and hairstyles worn or not per man; garment groups recoloured per man.
@@ -96,7 +102,7 @@ figures.update(dt);
 ```
 
 - One draw (and one shadow draw) per kind, whatever the number of men. Per man the CPU only
-  writes ten texels a frame.
+  writes his instance (30 floats) and his palette row a frame.
 - Every option (hat, hairstyle) is in the kind's mesh for every man; a man who does not wear it
   draws nothing of it, but the GPU still runs its vertices (hair cards are dense). Few options per
   kind cost less GPU; more kinds cost more memory (about 0.7 MB a kind in the navy wardrobe).

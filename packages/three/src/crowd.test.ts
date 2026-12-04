@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { ActorRuntime, type ActorPackManifest, type AxisClip } from "@actors/core";
-import { CROWD_ROW, CROWD_SLOT, CROWD_TEXELS, CrowdFigures, type CrowdKind, type CrowdMan, RootSkeleton, ThreeActor, crowdPieces } from "./index";
+import { AT, INSTANCE_STRIDE, PALETTE_TEXELS, Surface } from "@futuremagic/stage";
+import { CROWD_SLOT, CrowdFigures, type CrowdKind, type CrowdMan, type CrowdPiece, RootSkeleton, ThreeActor, crowdPieces } from "./index";
 
 /**
  * A quad body on four base vertices with a full and a merging crowd level, a garment, textured
@@ -244,35 +245,37 @@ async function figures(): Promise<{ actor: ThreeActor; figures: CrowdFigures; ki
   const { actor } = await dressed();
   actor.setLod(1);
   actor.update(0);
-  const f = new CrowdFigures({ material: () => new THREE.MeshBasicMaterial(), capacity: 8, liveSlots: 2 });
+  const f = new CrowdFigures({ surface: new Surface(), capacity: 8, liveSlots: 2 });
   f.addBuild("b", actor, { bend, sway });
   const kind = f.addKind("k", "b", crowdPieces(actor), { options: ["hair"], tints: [["shirt"]], max: 4 });
   return { actor, figures: f, kind };
 }
 
-/** The material's vertex stage on the CPU: vertex `v` of a man, skinned from his row and the atlas, then placed. */
-function figureVertex(figures: CrowdFigures, man: CrowdMan, v: number): THREE.Vector3 {
-  const rows = figures.instances.image.data as unknown as Float32Array;
-  const atlas = figures.atlas.image.data as unknown as Float32Array;
-  const g = man.kind.mesh.geometry;
-  const o = (man.kind.first + man.row) * CROWD_TEXELS * 4;
-  const row = (k: number) => rows.subarray(o + k * 4, o + k * 4 + 4);
-  const [a0, a1, ta, wB] = row(CROWD_ROW.poseA), [b0, b1, tb] = row(CROWD_ROW.poseB);
+/** A man's instance floats (`SurfaceDraw.data`), and the pose atlas's floats. */
+const instance = (man: CrowdMan) => man.kind.draw.data.subarray(man.row * INSTANCE_STRIDE, (man.row + 1) * INSTANCE_STRIDE);
+const atlasData = (figures: CrowdFigures) => figures.surface.atlas.texture.image.data as unknown as Float32Array;
+
+/**
+ * The surface's vertex stage on the CPU: a point `p` of piece `piece` (vertex `v`) of a man, skinned from his instance's
+ * poses and the pose atlas, then placed.
+ */
+function figureVertex(figures: CrowdFigures, man: CrowdMan, piece: CrowdPiece, v: number): THREE.Vector3 {
+  const d = instance(man), atlas = atlasData(figures), bones = figures.surface.atlas.maxBones, boneOf = man.kind.build.boneOf;
+  const [a0, a1, ta, wB] = d.subarray(AT.poseA, AT.poseA + 4), [b0, b1, tb] = d.subarray(AT.poseB, AT.poseB + 3);
   const frames: [number, number][] = [[a0, (1 - ta) * (1 - wB)], [a1, ta * (1 - wB)], [b0, (1 - tb) * wB], [b1, tb * wB]];
-  const p = new THREE.Vector3().fromBufferAttribute(g.getAttribute("position") as THREE.BufferAttribute, v);
-  const j = g.getAttribute("skinIndex"), w = g.getAttribute("skinWeight");
+  const p = new THREE.Vector3().fromArray(piece.positions, v * 3);
   const out = new THREE.Vector3();
   for (let k = 0; k < 4; k++) {
-    const wk = w.getComponent(v, k);
+    const wk = piece.weights[v * 4 + k];
     if (!wk) continue;
+    const j = boneOf[piece.joints[v * 4 + k]];
     const m = new Float32Array(12);
-    for (const [f, wf] of frames) if (wf) for (let i = 0; i < 12; i++) m[i] += wf * atlas[(Math.round(f) * figures.atlasBones + j.getComponent(v, k)) * 12 + i];
+    for (const [f, wf] of frames) if (wf) for (let i = 0; i < 12; i++) m[i] += wf * atlas[(Math.round(f) * bones + j) * 12 + i];
     out.x += wk * (m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3]);
     out.y += wk * (m[4] * p.x + m[5] * p.y + m[6] * p.z + m[7]);
     out.z += wk * (m[8] * p.x + m[9] * p.y + m[10] * p.z + m[11]);
   }
-  const [r0, r1, r2] = [row(0), row(1), row(2)];
-  return new THREE.Vector3(r0[0] * out.x + r0[1] * out.y + r0[2] * out.z + r0[3], r1[0] * out.x + r1[1] * out.y + r1[2] * out.z + r1[3], r2[0] * out.x + r2[1] * out.y + r2[2] * out.z + r2[3]);
+  return out.applyMatrix4(new THREE.Matrix4().fromArray(d, AT.matrix));
 }
 
 /** The full character's crowd mesh vertex `v` of `part`, skinned as drawn now, in the actor's space with its feet at 0. */
@@ -296,22 +299,19 @@ describe("crowd figures", () => {
     actor.currentAction!.time = 10 / 30;
     actor.mixer.update(0);
     const pieces = crowdPieces(actor);
-    let first = 0;
     for (const p of pieces.filter((p) => p.role !== "eyes")) {
       for (let i = 0; i < p.positions.length / 3; i++) {
-        const fig = figureVertex(f, man, first + i).sub(new THREE.Vector3(3, 0, -1));
+        const fig = figureVertex(f, man, p, i).sub(new THREE.Vector3(3, 0, -1));
         const full = actorVertex(actor, p.name, i);
         expect(fig.distanceTo(full), `${p.name} ${i}`).toBeLessThan(1e-5);
       }
-      first += p.positions.length / 3;
     }
     // Between baked frames the GPU blends the two around it.
     f.seek(man, 10.5 / 30);
     f.update(0);
-    const o = (kind.first + man.row) * CROWD_TEXELS * 4 + CROWD_ROW.poseA * 4;
-    const rows = f.instances.image.data as unknown as Float32Array;
-    expect(rows[o + 1] - rows[o]).toBe(1);
-    expect(rows[o + 2]).toBeCloseTo(0.5, 5);
+    const d = instance(man);
+    expect(d[AT.poseA + 1] - d[AT.poseA]).toBe(1);
+    expect(d[AT.poseA + 2]).toBeCloseTo(0.5, 5);
   });
 
   it("loop clips, cross-fade between them and fade the man for a hand-over", async () => {
@@ -320,21 +320,20 @@ describe("crowd figures", () => {
     f.play(man, "bend");
     f.update(1.25); // a one-second clip: a quarter in again
     expect(man.playing!.time).toBeCloseTo(1.25);
-    const rows = f.instances.image.data as unknown as Float32Array;
-    const o = (kind.first + man.row) * CROWD_TEXELS * 4;
+    const d = instance(man);
     const bendFirst = kind.build.clips.get("bend")!.first;
-    expect(rows[o + CROWD_ROW.poseA * 4]).toBe(bendFirst + Math.floor(0.25 * 30));
+    expect(d[AT.poseA]).toBe(bendFirst + Math.floor(0.25 * 30));
     // Into the two-second sway at the same share of its loop, over half a second.
     f.play(man, "sway", { fade: 0.5 });
     expect(man.playing!.time).toBeCloseTo(0.5);
     f.update(0.25);
-    expect(rows[o + CROWD_ROW.poseA * 4 + 3]).toBeCloseTo(0.5); // the bend still weighs half
-    expect(rows[o + CROWD_ROW.poseB * 4]).toBe(bendFirst + Math.floor(0.5 * 30));
+    expect(d[AT.poseA + 3]).toBeCloseTo(0.5); // the bend still weighs half
+    expect(d[AT.poseB]).toBe(bendFirst + Math.floor(0.5 * 30));
     f.update(0.3);
-    expect(rows[o + CROWD_ROW.poseA * 4 + 3]).toBe(0);
+    expect(d[AT.poseA + 3]).toBe(0);
     f.fade(man, 0, 0.5);
     f.update(0.25);
-    expect(rows[o + CROWD_ROW.poseB * 4 + 3]).toBeCloseTo(0.5);
+    expect(d[AT.opacity]).toBeCloseTo(0.5);
     f.update(1);
     expect(man.shown).toBe(0);
     expect(f.clipsOf(kind)).toEqual(["bend", "sway"]);
@@ -343,11 +342,11 @@ describe("crowd figures", () => {
   it("give each man his colours and pieces: skin, hair and garment groups by slot, options by bit", async () => {
     const { figures: f, kind } = await figures();
     const g = kind.mesh.geometry;
-    const info = g.getAttribute("crowdFigure");
+    const look = g.getAttribute("look");
     const slots = new Set<number>(), parts = new Set<number>();
-    for (let i = 0; i < info.count; i++) {
-      slots.add(info.getX(i));
-      parts.add(info.getY(i));
+    for (let i = 0; i < look.count; i++) {
+      slots.add(look.getZ(i));
+      parts.add(look.getW(i));
     }
     expect([...slots].sort()).toEqual([CROWD_SLOT.baked, CROWD_SLOT.skin, CROWD_SLOT.hair, CROWD_SLOT.tint].sort()); // eyes keep their colour
     expect([...parts].sort()).toEqual([0, 1]);
@@ -356,12 +355,13 @@ describe("crowd figures", () => {
     f.add(kind);
     const b = f.add(kind, { skin: "#ff0000", tints: ["#808080"], show: ["hair"] });
     f.update(0);
-    const rows = f.instances.image.data as unknown as Float32Array;
-    const o = (kind.first + b.row) * CROWD_TEXELS * 4;
-    expect(rows[o + CROWD_ROW.skin * 4]).toBe(1);
-    expect(rows[o + CROWD_ROW.skin * 4 + 3]).toBe(1); // the hair's bit
-    expect(rows[o + CROWD_ROW.tints * 4]).toBeCloseTo(0.2158, 3); // sRGB #80 as linear
-    expect(rows[(kind.first) * CROWD_TEXELS * 4 + CROWD_ROW.skin * 4 + 3]).toBe(0);
+    const palette = f.surface.palette.texture.image.data as unknown as Float32Array;
+    const row = (man: CrowdMan) => instance(man)[AT.row] * PALETTE_TEXELS * 4;
+    const o = row(b);
+    expect(palette[o]).toBe(1);
+    expect(palette[o + 3]).toBe(1); // the hair's bit
+    expect(palette[o + 8]).toBeCloseTo(0.2158, 3); // sRGB #80 as linear
+    expect(palette[row(kind.men[0]) + 3]).toBe(0);
     expect((g as THREE.InstancedBufferGeometry).instanceCount).toBe(2);
   });
 
@@ -378,8 +378,7 @@ describe("crowd figures", () => {
     const twin = f.add(kind);
     f.play(twin, "bend", { time: 0.4 });
     f.update(0);
-    const n = kind.mesh.geometry.getAttribute("position").count;
-    for (let v = 0; v < n; v++) expect(figureVertex(f, man, v).distanceTo(figureVertex(f, twin, v))).toBeLessThan(1e-5);
+    for (const p of crowdPieces(actor)) for (let v = 0; v < p.positions.length / 3; v++) expect(figureVertex(f, man, p, v).distanceTo(figureVertex(f, twin, p, v))).toBeLessThan(1e-5);
     // Back to a clip with a fade: the live row is kept until the fade is over, then freed.
     f.play(man, "sway", { fade: 0.2, time: 0 });
     expect(man.live).toBe(0);
@@ -403,7 +402,7 @@ describe("crowd figures", () => {
     expect(() => f.addKind("more", "b", [], { max: 5 })).toThrow(/rows/);
     const mem = f.memory();
     expect(mem.geometry).toBe(kind.bytes);
-    expect(mem.instances).toBe(8 * CROWD_TEXELS * 16);
+    expect(mem.instances).toBe(8 * (INSTANCE_STRIDE * 4 + PALETTE_TEXELS * 16));
   });
 });
 

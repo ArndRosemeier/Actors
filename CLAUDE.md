@@ -1,6 +1,7 @@
 # Actors – notes for Claude
 
 - npm workspaces monorepo, TypeScript, ESM. Inside the repo, packages export `src/index.ts` directly. Other projects install release tarballs built by `scripts/release/build.mjs` (dist JS + .d.ts); see docs/using-actors.md. Keep all package versions equal; bumping them makes CI publish a new GitHub release on main. Don't publish to the public npm registry without Arnd's OK.
+- Clone with `--recurse-submodules`: `vendor/assetgenerator` brings `@futuremagic/stage`, the surface (one shader for every solid thing) the crowd figures draw through, a peer dependency of `@actors/three`. New materials belong in that set, not here (shader discipline: one shader per job, looks as data).
 - Keep `@actors/core` renderer-free (no `three`, no DOM). Renderer code goes in adapters (`packages/three`).
 - Units: meters, +Y up, +Z forward (glTF). Bone rolls follow Blender's convention.
 - Colours: `new THREE.Color(r, g, b)` reads its numbers as linear, so a colour picked by eye (a skin tone, a coat, a preset) comes out far too pale. Write colours you choose as sRGB: a hex string, or `new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace)`. Keep `new Color(r, g, b)` for values that really are linear (lighting maths, tints around 1) and say so in a comment. The procedural skin tones were wrong this way until 0.14.1.
