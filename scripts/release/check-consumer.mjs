@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 // Installs the release tarballs into a fresh Vite + TypeScript app outside the monorepo and checks
 // that it typechecks and builds, the way another project would use @actors/generator.
 //
@@ -5,7 +6,6 @@
 //
 // Runs `build.mjs --local` first, so the internal dependencies come from the local tarballs.
 // Keeps the app in appDir (default: a temp folder) so it can be served for a manual look.
-import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -95,11 +95,12 @@ run(process.execPath, [join(app, "node_modules/typescript/bin/tsc"), "-p", "."],
 run(process.execPath, [join(app, "node_modules/vite/bin/vite.js"), "build", "--logLevel", "warn"], app);
 // Import the installed entry points in a fresh process; source aliases hide bundling bugs.
 writeFileSync(join(app, "check-screens.mjs"), readFileSync(join(root, "scripts/release/check-screens.mjs")));
-// tsx: @futuremagic/stage ships TypeScript source, which games load through Vite or tsx, and plain Node refuses under node_modules.
-run(process.execPath, ["--import", pathToFileURL(join(root, "node_modules/tsx/dist/loader.mjs")).href, join(app, "check-screens.mjs")], app);
+// Through tsx: @futuremagic/stage ships TypeScript source, which games load through Vite or tsx, and plain Node refuses under node_modules.
+const node = (script, ...args) => run(process.execPath, ["--import", pathToFileURL(join(root, "node_modules/tsx/dist/loader.mjs")).href, script, ...args], app);
+node(join(app, "check-screens.mjs"));
 const humanPack = join(root, "apps/viewer/public/packs/human/manifest.json");
 if (existsSync(humanPack)) {
   writeFileSync(join(app, "check-sheer.mjs"), readFileSync(join(root, "scripts/release/check-sheer.mjs")));
-  run(process.execPath, [join(app, "check-sheer.mjs"), humanPack], app);
+  node(join(app, "check-sheer.mjs"), humanPack);
 }
 console.log(`consumer app OK: ${app}`);
