@@ -30,6 +30,8 @@ import * as THREE from "three";
 import { AT, INSTANCE_STRIDE, PALETTE_TEXELS, writePose, type Surface, type SurfaceDraw } from "@futuremagic/stage";
 import { lodBoneMap, type Pose } from "@actors/core";
 import type { PlayableClip, ThreeActor } from "./index";
+import type { LibraryAnimal } from "./library";
+import { keepJoints, librarySkin } from "./crowdLibrary";
 
 /** Colour slot of a figure vertex (the surface's `slot`): its baked colour, the man's skin, hair, or one of his three garment-group colours. */
 export const CROWD_SLOT = { baked: 0, skin: 1, hair: 2, tint: 3 } as const;
@@ -66,6 +68,12 @@ export interface CrowdPiece {
   indices: Uint32Array;
   /** Hair cards: the texture whose alpha cuts them. */
   hairMap: THREE.Texture | null;
+  /** A picture the piece is coloured by, times `colors` (a library animal's coat; glTF UVs): a layer of the surface's albedo array. */
+  map?: THREE.Texture | null;
+  /** With `map`: its texels with an alpha below this are cut away (fur cards, feathers); 0 or none: nothing is cut. */
+  alphaCut?: number;
+  /** With `map`: its back faces are drawn too, their normals turned round (a card seen from both sides). */
+  twoSided?: boolean;
 }
 
 /** A body shape and its clips baked into the pose atlas. */
@@ -85,6 +93,8 @@ export interface CrowdBuild {
   readonly ground: number;
   /** Clips by name: first atlas frame, frame count and seconds. */
   readonly clips: Map<string, { frames: Float32Array; first: number; count: number; duration: number; loop: boolean }>;
+  /** A library animal's (`addLibrary`): it plays its baked clips only (`pose` refuses it). */
+  readonly library?: boolean;
 }
 
 /** A baked figure: one draw per kind. */
@@ -105,6 +115,8 @@ export interface CrowdKind {
   readonly men: CrowdMan[];
   /** Bytes of its geometry. */
   readonly bytes: number;
+  /** How far a man of scale 1 reaches from his origin (half-widths x and z, height y), for culling the kind. */
+  readonly reach: THREE.Vector3;
 }
 
 /** What a man looks like within his kind. Colours are as `THREE.Color` takes them (hex strings are sRGB). */
@@ -186,6 +198,22 @@ export interface CrowdKindOptions {
   max?: number;
   /** Casts the sun's shadow. Default true. */
   castShadow?: boolean;
+  /** How far a man of scale 1 reaches from his origin: half-widths x and z, height y (culling). Default a person's (1.2, 2.2, 1.2). */
+  reach?: readonly [number, number, number];
+}
+
+/** A library animal as a kind (`CrowdFigures.addLibrary`). */
+export interface CrowdLibraryOptions {
+  /** The clips men will play, by the name they play them by: the library clip's name (`LibraryAnimal.clipNames`, `clipFor`). */
+  clips: Readonly<Record<string, string>>;
+  /** Clips (by the names above) that play once and hold their last frame (a fall). */
+  once?: readonly string[];
+  /** Meshes left out, by their name or their material's (a horse's saddle and bridle). */
+  skip?: RegExp;
+  /** Most animals of this kind. Default 64. */
+  max?: number;
+  /** Casts the sun's shadow. Default true. */
+  castShadow?: boolean;
 }
 
 const _m = new THREE.Matrix4(), _r = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(1, 1, 1), _c = new THREE.Color();
@@ -208,8 +236,10 @@ export class CrowdFigures {
   private bakedFrames = 0;
   private rows = 0;
   private readonly freeLive: number[] = [];
-  /** Hair maps whose layers wait for their images. */
-  private readonly hairToDraw: { layer: number; map: THREE.Texture }[] = [];
+  /** Albedo layers of the library animals' pictures, by name. */
+  private readonly pictures = new Map<string, number>();
+  /** Pictures (hair maps, library coats) whose layers wait for their images; `alpha`: only the alpha is kept (hair). */
+  private readonly hairToDraw: { layer: number; map: THREE.Texture; alpha: boolean }[] = [];
 
   constructor(options: CrowdFiguresOptions) {
     this.capacity = options.capacity ?? 512;
@@ -289,16 +319,7 @@ export class CrowdFigures {
       mixer.uncacheClip(three);
       build.clips.set(clipName, { frames, first: 0, count, duration: three.duration, loop });
     }
-    // Into the surface's pose atlas, a frame a row.
-    let frames = 0;
-    for (const c of build.clips.values()) frames += c.count;
-    let at = this.surface.atlas.alloc(frames);
-    this.bakedFrames += frames;
-    for (const c of build.clips.values()) {
-      c.first = at;
-      for (let f = 0; f < c.count; f++) this.surface.atlas.writeFrame(at + f, c.frames.subarray(f * bones.length * 12, (f + 1) * bones.length * 12));
-      at += c.count;
-    }
+    this.intoAtlas(build);
     actor.bones.slice(0, n).forEach((b, i) => {
       b.position.copy(saved[i][0]);
       b.quaternion.copy(saved[i][1]);
@@ -306,6 +327,110 @@ export class CrowdFigures {
     root.updateMatrixWorld(true);
     this.builds.set(name, build);
     return build;
+  }
+
+  /**
+   * Adds a library animal (`loadLibraryAnimal`, as loaded: in its rest pose, rootMotion "in-place" so the walks stay on
+   * the spot) as a build and a kind of the same name: its meshes (but `skip`'s), coloured by their pictures, and its
+   * `clips` baked at `fps`. Its heaviest bones are kept, at most the atlas's `maxBones`; a bone left out moves with the
+   * nearest kept one above it. The animal's feet stand at a man's origin (in the first clip's first frame), so place a
+   * man where the ground is and scale him to the animal's size; its ground speed in a walk is the library animal's
+   * `speedOf(clip)` times his scale. Bones' sizes set by `setDeform` are not baked.
+   */
+  addLibrary(name: string, animal: LibraryAnimal, options: CrowdLibraryOptions): CrowdKind {
+    const names = Object.keys(options.clips);
+    if (!names.length) throw new Error(`addLibrary: ${name} has no clips to bake`);
+    for (const n of names) if (!animal.clip(options.clips[n])) throw new Error(`addLibrary: ${animal.id} has no clip "${options.clips[n]}" (for ${n})`);
+    const model = animal.model;
+    const saved: [THREE.Object3D, THREE.Vector3, THREE.Quaternion, THREE.Vector3][] = [];
+    model.traverse((o) => saved.push([o, o.position.clone(), o.quaternion.clone(), o.scale.clone()]));
+    animal.object.updateMatrixWorld(true);
+    const { pieces, joints } = librarySkin(animal, options.skip);
+    const { kept, boneOf } = keepJoints(joints, this.surface.atlas.maxBones);
+    const n = joints.length, count = kept.length;
+    const parents = new Int32Array(n).fill(-1), restPositions = new Float32Array(n * 3), restRotations = new Float32Array(n * 4), inverses = new Float32Array(n * 16);
+    joints.forEach((j, i) => {
+      parents[i] = joints.findIndex((p) => p.bone === j.bone.parent);
+      j.bone.position.toArray(restPositions, i * 3);
+      j.bone.quaternion.toArray(restRotations, i * 4);
+      j.post.toArray(inverses, i * 16);
+    });
+    // Each clip a frame at a time: the kept joints' skinning matrices in the animal's space.
+    const mixer = new THREE.AnimationMixer(model);
+    const sample = (out: Float32Array, at: number) => {
+      model.updateMatrixWorld(true);
+      kept.forEach((j, b) => {
+        _m.multiplyMatrices(joints[j].pre, joints[j].bone.matrixWorld).multiply(joints[j].post);
+        writeRows(_m, out, at + b * 12);
+      });
+    };
+    const clips: CrowdBuild["clips"] = new Map();
+    for (const clipName of names) {
+      const clip = animal.clip(options.clips[clipName])!;
+      const action = mixer.clipAction(clip);
+      action.play();
+      const loop = !options.once?.includes(clipName);
+      const frames = Math.max(1, Math.round(clip.duration * this.fps) + (loop ? 0 : 1));
+      const data = new Float32Array(frames * count * 12);
+      for (let f = 0; f < frames; f++) {
+        action.time = Math.min(clip.duration, f / this.fps);
+        mixer.update(0);
+        sample(data, f * count * 12);
+      }
+      action.stop();
+      clips.set(clipName, { frames: data, first: 0, count: frames, duration: clip.duration, loop });
+    }
+    mixer.uncacheRoot(model);
+    for (const [o, p, q, s] of saved) (o.position.copy(p), o.quaternion.copy(q), o.scale.copy(s));
+    model.updateMatrixWorld(true);
+    // The feet on the man's origin: the lowest point in the first clip's first frame; how far it reaches from there.
+    const first = clips.get(names[0])!.frames;
+    let low = Infinity, high = -Infinity, wide = 0;
+    for (const p of pieces) {
+      for (let v = 0; v < p.positions.length / 3; v++) {
+        _p.set(0, 0, 0);
+        for (let k = 0; k < 4; k++) {
+          const w = p.weights[v * 4 + k];
+          if (!w) continue;
+          const o = boneOf[p.joints[v * 4 + k]] * 12, x = p.positions[v * 3], y = p.positions[v * 3 + 1], z = p.positions[v * 3 + 2];
+          _p.x += w * (first[o] * x + first[o + 1] * y + first[o + 2] * z + first[o + 3]);
+          _p.y += w * (first[o + 4] * x + first[o + 5] * y + first[o + 6] * z + first[o + 7]);
+          _p.z += w * (first[o + 8] * x + first[o + 9] * y + first[o + 10] * z + first[o + 11]);
+        }
+        low = Math.min(low, _p.y);
+        high = Math.max(high, _p.y);
+        wide = Math.max(wide, Math.abs(_p.x), Math.abs(_p.z));
+      }
+    }
+    const ground = -low;
+    for (const c of clips.values()) for (let i = 7; i < c.frames.length; i += 12) c.frames[i] += ground;
+    _m.identity();
+    _m.elements[13] = ground;
+    const bind = new Float32Array(count * 12);
+    for (let b = 0; b < count; b++) writeRows(_m, bind, b * 12);
+    clips.set(CROWD_BIND, { frames: bind, first: 0, count: 1, duration: 0, loop: true });
+    const build: CrowdBuild = {
+      name, bones: kept, boneOf, names: joints.map((j) => j.bone.name), parents, restPositions, restRotations, inverses, ground, clips, library: true,
+    };
+    this.intoAtlas(build);
+    this.builds.set(name, build);
+    // Room for the clips' reach beyond the first frame's (a stride, a head thrown up).
+    const reach = wide * 1.25;
+    return this.addKind(name, build, pieces, { max: options.max, castShadow: options.castShadow, reach: [reach, (high - low) * 1.25, reach] });
+  }
+
+  /** Puts a build's clips into the surface's pose atlas, a frame a row (their `first` frames). */
+  private intoAtlas(build: CrowdBuild): void {
+    const bones = build.bones.length;
+    let frames = 0;
+    for (const c of build.clips.values()) frames += c.count;
+    let at = this.surface.atlas.alloc(frames);
+    this.bakedFrames += frames;
+    for (const c of build.clips.values()) {
+      c.first = at;
+      for (let f = 0; f < c.count; f++) this.surface.atlas.writeFrame(at + f, c.frames.subarray(f * bones * 12, (f + 1) * bones * 12));
+      at += c.count;
+    }
   }
 
   /**
@@ -347,7 +472,10 @@ export class CrowdFigures {
       g.setAttribute("skinWeight", new THREE.BufferAttribute(p.weights, 4));
       g.setIndex(new THREE.BufferAttribute(p.indices, 1));
       // Hair cards are in twice already, once turned round; everything else shows its dark inside from behind.
-      return p.hairMap ? { geometry: g, look: this.hairLook(p.hairMap) } : { geometry: g, look: this.surface.looks.id(p.role === "body" ? LOOKS.body : p.role === "eyes" ? LOOKS.eyes : LOOKS.cloth), twoSided: { inside: INSIDE } };
+      if (p.hairMap) return { geometry: g, look: this.hairLook(p.hairMap) };
+      // A pictured piece (a library animal's coat): a closed skin, or a card drawn from both sides.
+      if (p.map) return { geometry: g, look: this.pictureLook(p.map, p.alphaCut ?? 0), ...(p.twoSided ? { twoSided: true as const } : {}) };
+      return { geometry: g, look: this.surface.looks.id(p.role === "body" ? LOOKS.body : p.role === "eyes" ? LOOKS.eyes : LOOKS.cloth), twoSided: { inside: INSIDE } };
     });
     const draw = this.surface.draw(surfacePieces, max);
     const mesh = draw.mesh;
@@ -359,7 +487,8 @@ export class CrowdFigures {
     mesh.receiveShadow = true;
     mesh.visible = false;
     const bytes = new Set(Object.values(mesh.geometry.attributes).map((a) => (a as THREE.InterleavedBufferAttribute).data)).values().next().value!.array.byteLength;
-    const kind: CrowdKind = { name, build: b, draw, mesh, options: optionNames, hairMaps, first: this.rows, max, men: [], bytes };
+    const reach = new THREE.Vector3(...(options.reach ?? [1.2, 2.2, 1.2]));
+    const kind: CrowdKind = { name, build: b, draw, mesh, options: optionNames, hairMaps, first: this.rows, max, men: [], bytes, reach };
     this.rows += max;
     this.kinds.set(name, kind);
     this.object.add(mesh);
@@ -448,6 +577,7 @@ export class CrowdFigures {
    * (`ThreeActor`: a full character handing him over in the same pose). Uses one of `liveSlots`.
    */
   pose(man: CrowdMan, source: Pose | ThreeActor, options: { fade?: number } = {}): void {
+    if (man.kind.build.library) throw new Error(`pose: ${man.kind.build.name} is a library animal, which plays its baked clips only`);
     if (man.live < 0) {
       const slot = this.freeLive.pop();
       if (slot === undefined) throw new Error(`pose: all ${this.liveSlots} live slots are in use`);
@@ -496,14 +626,16 @@ export class CrowdFigures {
       const g = kind.mesh.geometry;
       kind.draw.count = kind.men.length;
       _box.makeEmpty();
+      let scale = 0;
       for (const man of kind.men) {
         this.step(man, dt);
         this.write(man);
         _box.expandByPoint(_p.setFromMatrixPosition(man.matrix));
+        scale = Math.max(scale, man.matrix.getMaxScaleOnAxis());
       }
-      // Culling: a sphere round every man (a body reaches about 1.2 m from its feet, more with arms up).
+      // Culling: a sphere round every man (a body reaches about 1.2 m from its feet, more with arms up: the kind's reach).
       if (!_box.isEmpty()) {
-        _box.expandByVector(_p.set(1.2, 2.2, 1.2));
+        _box.expandByVector(_p.copy(kind.reach).multiplyScalar(scale));
         _box.getBoundingSphere(g.boundingSphere!);
         g.boundingBox!.copy(_box);
       }
@@ -582,17 +714,34 @@ export class CrowdFigures {
     const name = `crowd hair ${map.uuid}`, looks = this.surface.looks;
     if (looks.has(name)) return looks.id(name);
     const layer = this.surface.albedo.reserve(name);
-    this.hairToDraw.push({ layer, map });
+    this.hairToDraw.push({ layer, map, alpha: true });
     return looks.add({ name, color: "#ffffff", roughness: 0.8, albedo: layer, alphaCut: HAIR_CUT });
+  }
+
+  /**
+   * The look of a piece coloured by `map` (a library animal's coat, times the vertex colour), cut where its alpha is
+   * below `cut` (0: nowhere): a layer of the surface's albedo array, drawn once the map's image has loaded.
+   */
+  private pictureLook(map: THREE.Texture, cut: number): number {
+    const name = `crowd picture ${map.uuid} ${cut}`, layerName = `crowd picture ${map.uuid}`, looks = this.surface.looks;
+    if (looks.has(name)) return looks.id(name);
+    let layer = this.pictures.get(layerName);
+    if (layer === undefined) {
+      layer = this.surface.albedo.reserve(layerName);
+      this.pictures.set(layerName, layer);
+      this.hairToDraw.push({ layer, map, alpha: false });
+    }
+    // Fur and feathers are rough and not shiny.
+    return looks.add({ name, color: "#ffffff", roughness: 0.85, albedo: layer, alphaCut: cut });
   }
 
   /** Draws the hair maps whose images have loaded into their layers. */
   private drawHair(): void {
     for (let k = this.hairToDraw.length - 1; k >= 0; k--) {
-      const { layer, map } = this.hairToDraw[k];
+      const { layer, map, alpha } = this.hairToDraw[k];
       const image = map.image as (CanvasImageSource & { width: number; height: number }) | undefined;
       if (!image?.width) continue;
-      this.surface.albedo.draw(layer, image, true);
+      this.surface.albedo.draw(layer, image, alpha);
       this.hairToDraw.splice(k, 1);
     }
   }

@@ -67,6 +67,7 @@ export * from "./morphs";
 export * from "./faceRig";
 export * from "./crowd";
 export * from "./crowdFigure";
+export * from "./crowdLibrary";
 export * from "./fur";
 export { srgb } from "./color";
 export * from "./library";
