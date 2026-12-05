@@ -340,6 +340,25 @@ Animals with the same `rig` family share bone names, so their clips play on each
 
 Quirks: the horse and `donkey-1` are big files (13 MB, 288-bone rigs with tack; `donkey-1` is horse-sized); the crow and mammoth were rescaled; a few clips are partial (only some channels, e.g. the buck's "Walk"; `clipFor` skips them, the library page greys them out); clip names are the pack's own, typos included. To preview the models on the library page, serve PrivateAssets' `wildmesh3d/` folder locally (with CORS) and open `library.html?base=<its URL>` from `npm run dev`.
 
+**Herds in a crowd (0.41.0).** A library animal is a SkinnedMesh with its own materials: right for a few, and a shader of its own beside a game's surface. For herds, or a game that draws everything through `@futuremagic/stage`'s surface, add the animal to `CrowdFigures` instead: `addLibrary` takes it apart into crowd pieces (its pictures layers of the surface's albedo array, its clips baked into the pose atlas), so every animal of a kind is an instance of one draw and adds no shader.
+
+```ts
+const deer = await loadLibraryAnimal("red-deer-male", { baseUrl: "./wildmesh3d/" }); // "in-place": walks stay on the spot
+const kind = figures.addLibrary("stag", deer, {
+  clips: { idle: "Idle", graze: "Idle_Eating", walk: "Walk", run: "Sprint" }, // the names men play them by: the library's clips
+  skip: /saddle|bridle/i, // meshes left out (a wild horse has no tack)
+  max: 24,
+});
+const stag = figures.add(kind);
+stag.matrix.compose(position, turn, new THREE.Vector3(s, s, s)); // the feet stand on the origin
+figures.play(stag, "walk", { speed: groundSpeed / (deer.speedOf("Walk") * s) });
+```
+
+- It bakes the animal as loaded (its rest pose; a file whose bind pose differs, meshes with their own bind matrices, and plain meshes hung on a bone, such as antlers, all come out as three draws them). The heaviest bones are kept, at most the atlas's `maxBones` (96 by default): every animal in World's set fits but the horse (169 skinning bones with its mane), whose lightest bones then move with the bone above them (a few centimetres off in its mane).
+- Its feet stand on the man's origin in the first clip's first frame; its culling reach comes from that frame too. Fur cards and feathers keep their alpha cut and are drawn from both sides.
+- Baking takes 20 to 200 ms on the main thread per kind (all of its clips at `fps`); do it when an animal first comes near, not every frame. `setDeform` sizes are not baked, and `pose` refuses a library kind (it plays its baked clips only).
+
+
 ## Hero costumes
 
 Capes (that swing in Engine), collars, masks, belts and chest emblems with their finishes: see
