@@ -80,6 +80,7 @@ export * from "./footingRig";
 export * from "./drone";
 export * from "./exportBake";
 export * from "./mount";
+export * from "./hold";
 export { RootSkeleton, bindRoot } from "./rootSkeleton";
 export { screenPixels, SCREEN_TEXTURE_SIZE, ScreenTexturePool } from "./screens";
 
