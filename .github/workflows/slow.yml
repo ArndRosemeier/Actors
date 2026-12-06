@@ -1,0 +1,84 @@
+# The slow suite: tests too slow for the 2 minute CI budget of every push (see CLAUDE.md).
+# They run only when started by hand ("Run workflow"), or for a good reason: a change to what
+# they guard. The garment clipping gate runs when garment fitting, the outfits or the gate change.
+name: slow
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "packages/three/src/index.ts"
+      - "packages/three/src/coverage.ts"
+      - "packages/three/src/shells.ts"
+      - "packages/three/src/layers.ts"
+      - "packages/three/src/colliders.ts"
+      - "packages/core/src/proxy.ts"
+      - "packages/generator/src/*outfits.ts"
+      - "tools/import-makehuman/src/**"
+      - "apps/viewer/scripts/clipping-gate.mjs"
+      - "apps/viewer/scripts/clipping-baseline.json"
+      - "apps/viewer/scripts/penetration.mjs"
+      - ".github/workflows/slow.yml"
+  pull_request:
+    paths:
+      - "packages/three/src/index.ts"
+      - "packages/three/src/coverage.ts"
+      - "packages/three/src/shells.ts"
+      - "packages/three/src/layers.ts"
+      - "packages/three/src/colliders.ts"
+      - "packages/core/src/proxy.ts"
+      - "packages/generator/src/*outfits.ts"
+      - "tools/import-makehuman/src/**"
+      - "apps/viewer/scripts/clipping-gate.mjs"
+      - "apps/viewer/scripts/clipping-baseline.json"
+      - "apps/viewer/scripts/penetration.mjs"
+      - ".github/workflows/slow.yml"
+
+concurrency:
+  group: slow-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clipping-gate:
+    runs-on: ubuntu-latest
+    # A run without cached packs imports them first (about 20 minutes; the CMU mocap once).
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # The same packs cache as pages.yml (exact key only).
+      - id: lock
+        run: echo "hash=$(node scripts/ci/lock-key.mjs)" >> "$GITHUB_OUTPUT"
+      - id: packs
+        uses: actions/cache@v4
+        with:
+          path: apps/viewer/public/packs
+          key: packs-${{ hashFiles('tools/import-makehuman/src/**', 'tools/import-animals/src/**', 'packages/core/src/**', 'packages/human/src/**') }}-${{ steps.lock.outputs.hash }}
+      - if: steps.packs.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: .cache
+          key: import-cache-${{ hashFiles('tools/import-makehuman/src/**', 'tools/import-animals/src/**') }}
+          restore-keys: import-cache-
+      - if: steps.packs.outputs.cache-hit != 'true'
+        run: npm run import:human
+      - if: steps.packs.outputs.cache-hit != 'true'
+        run: npm run import:animals
+      # Garment clipping may only go down: every outfit, two bodies, four poses, measured against
+      # apps/viewer/scripts/clipping-baseline.json (see scripts/clipping-gate.mjs).
+      - name: Clipping gate
+        working-directory: apps/viewer
+        run: |
+          # The runner's own Chrome (Playwright's download does not support every runner image).
+          export CHROMIUM_PATH="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
+          echo "browser: $CHROMIUM_PATH"
+          npx vite --port 5173 --strictPort > "$RUNNER_TEMP/vite.log" 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://localhost:5173/ > /dev/null && break; sleep 2; done
+          node scripts/clipping-gate.mjs http://localhost:5173/

@@ -7,8 +7,8 @@
     "import": "tsx src/import.ts"
   },
   "dependencies": {
-    "@actors/core": "0.44.12",
-    "@actors/human": "0.44.12"
+    "@actors/core": "0.44.13",
+    "@actors/human": "0.44.13"
   },
   "devDependencies": {
     "@types/pngjs": "^6.0.5",
