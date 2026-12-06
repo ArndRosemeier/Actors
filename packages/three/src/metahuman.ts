@@ -64,6 +64,24 @@ interface FaceFile {
   groups: { name: string; label: string }[];
   sliders: FaceSliderFile[];
   population?: FacePopulation;
+  simple?: FaceSimpleFile;
+}
+
+/**
+ * Simple face sliders (face.json `simple`, optional): things players care about (eye size, jaw width, ...), each a
+ * fixed mix of the face sliders (`weights` by `names`, per unit; -1..1 covers real faces).
+ */
+export interface FaceSimpleFile {
+  names: string[];
+  sliders: { name: string; label: string; group: string; weights: number[] }[];
+}
+
+/** A simple face slider (MetaHumanSet.simpleSliders). */
+export interface MetaHumanSimpleSlider {
+  name: string;
+  label: string;
+  /** Section in a character editor ("Face", "Eyes and brows", ...). */
+  group: string;
 }
 
 /**
@@ -117,9 +135,12 @@ export class MetaHumanSet {
     private readonly skinFile?: SkinFile,
   ) {}
 
-  /** MetaHuman Creator's skin textures (skins/<id>.webp): the person's skin detail, with a cheek swatch each. */
-  get skinLibrary(): { id: string; swatch: string }[] {
-    return this.skinFile?.textures.map(({ id, swatch }) => ({ id, swatch })) ?? [];
+  /**
+   * MetaHuman Creator's skin textures (skins/<id>.webp): the person's skin detail, with a cheek swatch each and,
+   * where the set knows it, `wrinkles` (0 = the smoothest skin of the library .. 1 = the most lined, an older face).
+   */
+  get skinLibrary(): { id: string; swatch: string; wrinkles?: number }[] {
+    return this.skinFile?.textures.map(({ id, swatch, wrinkles }) => ({ id, swatch, wrinkles })) ?? [];
   }
 
   /** The tone grid's cheek swatches (index 0 at each tone), to draw a tone picker: rows = tone, columns = undertone. */
@@ -275,6 +296,54 @@ export class MetaHumanSet {
     return face;
   }
 
+  /**
+   * A random face that looks well: close to the average of MetaHuman's own faces (averageness is the strongest
+   * known cue of an attractive face), a little more typical of its sex (`masculine`: the body's
+   * Masculine/Feminine, negative = masculine), symmetric, and no simple slider (simpleSliders) beyond ±0.35, so
+   * no feature stands out. Players who want a striking or odd face have the sliders.
+   */
+  attractiveFace(random: () => number = Math.random, masculine = 0): Record<string, number> {
+    const pop = this.faceFile?.population;
+    const sym = this.faceSliders.filter((f) => f.kind !== "asym");
+    let face = pop && pop.names ? populationFace(sym, pop, 0.5, random, masculine * 1.15, 0) : randomSliders(sym, 0.35, random);
+    const basis = this.simpleBasis;
+    if (basis) {
+      const m = basis.values(face);
+      const clamped = Object.fromEntries(Object.entries(m).map(([k, v]) => [k, k === "face.feminine" ? v : Math.max(-0.35, Math.min(0.35, v))]));
+      face = basis.apply(face, clamped);
+    }
+    for (const f of this.faceSliders) if (f.kind === "asym") face[f.name] = 0;
+    for (const k in face) face[k] = Math.round(face[k] * 100) / 100;
+    return face;
+  }
+
+  /** The simple face sliders (face.json `simple`), in editor order; empty if the set has none. */
+  get simpleSliders(): MetaHumanSimpleSlider[] {
+    return (this.faceFile?.simple?.sliders ?? []).map(({ name, label, group }) => ({ name, label, group }));
+  }
+
+  /**
+   * Where a face sits on the simple sliders (0 = the average face of MetaHuman's own, -1..1 covers real faces).
+   * Each simple slider is read so that moving another one (withSimple) leaves it where it is.
+   */
+  simpleValues(face: Record<string, number>): Record<string, number> {
+    return this.simpleBasis?.values(face) ?? {};
+  }
+
+  /** `face` with simple sliders set to `values` (the rest of the face, simple or not, stays as it is). */
+  withSimple(face: Record<string, number>, values: Record<string, number>): Record<string, number> {
+    return this.simpleBasis ? this.simpleBasis.apply(face, values) : { ...face };
+  }
+
+  private simpleCache?: SimpleBasis | null;
+  private get simpleBasis(): SimpleBasis | undefined {
+    if (this.simpleCache === undefined) {
+      const f = this.faceFile;
+      this.simpleCache = f?.simple?.sliders.length ? new SimpleBasis(f.simple, f.population) : null;
+    }
+    return this.simpleCache ?? undefined;
+  }
+
   /** True when the set has asymmetry sliders (kind "asym": left/right differences, 0 = symmetric). */
   get hasAsymmetry(): boolean {
     return this.faceSliders.some((f) => f.kind === "asym");
@@ -383,7 +452,7 @@ interface SkinFile {
   bodySeam: number[];
   toneSwatch: string[];
   /** neck: mean linear colour at the face/body seam, at the reference tone. */
-  textures: { id: string; swatch: string; neck: number[] }[];
+  textures: { id: string; swatch: string; neck: number[]; wrinkles?: number }[];
 }
 /** RGBA pixels, rows from the top of the image. */
 export interface Pixels {
@@ -464,13 +533,93 @@ export function skinPixels(detail: ArrayLike<number>, width: number, height: num
 }
 
 /** A standard normal draw from a [0, 1) source (Box-Muller). */
+/**
+ * Simple face sliders as a linear basis over the face sliders: value k of a face = row k of
+ * (W Wᵀ + εI)⁻¹ W · (face − mean), so that adding Δ·W_k (setting slider k) moves value k by Δ and leaves the
+ * others (all but exactly) where they are.
+ */
+export class SimpleBasis {
+  readonly names: string[];
+  private readonly w: Float64Array[];
+  private readonly read: Float64Array[];
+  private readonly mean: Float64Array;
+
+  constructor(file: FaceSimpleFile, pop?: FacePopulation) {
+    this.names = file.names;
+    const S = file.names.length;
+    const K = file.sliders.length;
+    this.w = file.sliders.map((s) => Float64Array.from(s.weights));
+    this.mean = new Float64Array(S);
+    if (pop?.names) {
+      const at = new Map(pop.names.map((n, i) => [n, pop.mean[i]]));
+      file.names.forEach((n, i) => (this.mean[i] = at.get(n) ?? 0));
+    }
+    // Gram matrix, a touch of ridge so near-parallel sliders don't read as wild values
+    const G = Array.from({ length: K }, (_, a) => Array.from({ length: K }, (_, b) => dot(this.w[a], this.w[b])));
+    const tr = G.reduce((t, row, i) => t + row[i], 0) / Math.max(1, K);
+    for (let i = 0; i < K; i++) G[i][i] += tr * 1e-3;
+    const inv = invert(G);
+    this.read = inv.map((row) => {
+      const r = new Float64Array(S);
+      row.forEach((c, k) => {
+        for (let j = 0; j < S; j++) r[j] += c * this.w[k][j];
+      });
+      return r;
+    });
+    this.keys = file.sliders.map((s) => s.name);
+  }
+  private readonly keys: string[];
+
+  values(face: Record<string, number>): Record<string, number> {
+    const d = this.names.map((n, i) => (face[n] ?? 0) - this.mean[i]);
+    return Object.fromEntries(this.keys.map((k, i) => [k, Math.round(dot(this.read[i], d) * 1000) / 1000]));
+  }
+
+  apply(face: Record<string, number>, values: Record<string, number>): Record<string, number> {
+    const now = this.values(face);
+    const out = { ...face };
+    this.keys.forEach((k, i) => {
+      const dv = k in values ? values[k] - now[k] : 0;
+      if (Math.abs(dv) < 1e-6) return;
+      this.names.forEach((n, j) => (out[n] = (out[n] ?? 0) + dv * this.w[i][j]));
+    });
+    return out;
+  }
+}
+
+function dot(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+  return s;
+}
+
+/** Inverse of a small symmetric positive definite matrix (Gauss–Jordan). */
+function invert(m: number[][]): number[][] {
+  const n = m.length;
+  const a = m.map((row, i) => [...row, ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
+    [a[c], a[p]] = [a[p], a[c]];
+    const d = a[c][c];
+    for (let j = 0; j < 2 * n; j++) a[c][j] /= d;
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = a[r][c];
+      if (f) for (let j = 0; j < 2 * n; j++) a[r][j] -= f * a[c][j];
+    }
+  }
+  return a.map((row) => row.slice(n));
+}
+
 function gauss(random: () => number): number {
   return Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
 }
 
 /**
  * A face from a population (MetaHumanSet.randomFace): mean + masculine·trend + Σ a_i·residual_i with
- * a_i ~ N(0, spread/√(n−1)), plus 0.2·spread of independent noise per slider; clamped to ±4, rounded to 0.01.
+ * a_i ~ N(0, spread/√(n−1)), plus `noise`·spread of independent noise per slider (default 0.2); clamped to ±4,
+ * rounded to 0.01.
  */
 export function populationFace(
   sliders: readonly { name: string }[],
@@ -478,6 +627,7 @@ export function populationFace(
   spread: number,
   random: () => number,
   masculine = 0,
+  noise = 0.2,
 ): Record<string, number> {
   const names = pop.names ?? sliders.map((sl) => sl.name);
   const v = pop.mean.map((m, i) => m + masculine * pop.masculine[i]);
@@ -490,7 +640,7 @@ export function populationFace(
   const at = new Map(names.map((name, i) => [name, v[i]]));
   const out: Record<string, number> = {};
   for (const sl of sliders) {
-    const x = (at.get(sl.name) ?? 0) + gauss(random) * 0.2 * spread; // a slider the population lacks: noise only
+    const x = (at.get(sl.name) ?? 0) + (noise ? gauss(random) * noise * spread : 0); // a slider the population lacks: noise only
     out[sl.name] = Math.round(Math.max(-4, Math.min(4, x)) * 100) / 100;
   }
   return out;

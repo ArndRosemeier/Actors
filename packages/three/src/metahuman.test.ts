@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { controlWeights, faceDeltas, gridWeights, populationFace, randomSliders, skinPixels, toneRatio, type MetaHumanControl } from "./metahuman";
+import { controlWeights, faceDeltas, gridWeights, populationFace, randomSliders, SimpleBasis, skinPixels, toneRatio, type MetaHumanControl } from "./metahuman";
 
 const controls: MetaHumanControl[] = [
   { name: "Height", min: 135, max: 220, neutral: 171.75 },
@@ -97,6 +97,33 @@ describe("MetaHuman face population by names", () => {
     const pop = { names: ["b", "a"], mean: [1, -1], masculine: [0, 0], residuals: [[0, 0]] };
     const zero = () => 0.5; // gauss(0.5, 0.5) = sqrt(2 ln 2)·cos(π) ≈ -1.18 per draw: take spread 0
     expect(populationFace([{ name: "a" }, { name: "b" }, { name: "c" }], pop, 0, zero)).toEqual({ a: -1, b: 1, c: 0 });
+  });
+});
+
+describe("MetaHuman simple face sliders", () => {
+  // two simple sliders over three face sliders, not orthogonal
+  const file = {
+    names: ["a", "b", "c"],
+    sliders: [
+      { name: "eyes", label: "Eye size", group: "Eyes", weights: [1, 0.5, 0] },
+      { name: "jaw", label: "Jaw width", group: "Face", weights: [0.5, 0, 1] },
+    ],
+  };
+  const basis = new SimpleBasis(file, { names: ["a", "b", "c"], mean: [0.2, 0, -0.1], masculine: [0, 0, 0], residuals: [] });
+
+  it("reads the mean face as 0 and a face moved along one slider as that value", () => {
+    expect(basis.values({ a: 0.2, b: 0, c: -0.1 })).toEqual({ eyes: 0, jaw: 0 });
+    const v = basis.values({ a: 0.2 + 0.6, b: 0.3, c: -0.1 });
+    expect(v.eyes).toBeCloseTo(0.6, 2);
+    expect(v.jaw).toBeCloseTo(0, 2);
+  });
+
+  it("sets one simple slider and leaves the other where it was", () => {
+    const face = { a: 1, b: -0.5, c: 0.7 };
+    const before = basis.values(face);
+    const after = basis.values(basis.apply(face, { jaw: before.jaw + 0.4 }));
+    expect(after.jaw).toBeCloseTo(before.jaw + 0.4, 2);
+    expect(after.eyes).toBeCloseTo(before.eyes, 2);
   });
 });
 
