@@ -58,7 +58,7 @@ const FACE_SLIDERS: Partial<Record<keyof FaceFeatures, [string, number][]>> = {
 const FACE_EXTRA: Partial<Record<RaceId, Record<string, number>>> = {
   elf: { "face.length": 0.35, "face.width": -0.25, "eyes.tilt": 0.6, "brows.height": 0.2 },
   dwarf: { "face.width": 0.35, cheeks: 0.35, "face.length": -0.15 },
-  orc: { "chin.forward": 0.6, "face.width": 0.3, "eyes.size": -0.35, "forehead.height": -0.3 },
+  orc: { "chin.forward": 0.6, "face.width": 0.3, "eyes.size": -0.35, "forehead.height": -0.3, "mouth.width": 0.5, "nose.width": 0.4, "brows.ridge": 0.6 },
   // adults: no child's big eyes (the race's eyeSize is cancelled), a grown nose and jaw
   halfling: { cheeks: 0.45, "face.width": 0.25, "eyes.size": -0.36, "nose.length": 0.3, "jaw.width": 0.25 },
   goblin: { "face.width": -0.2, "chin.length": 0.4, "jaw.width": -0.4, "eyes.spacing": 0.3, "forehead.height": 0.4 },
@@ -84,11 +84,11 @@ const REGIONS: Partial<Record<RaceId, Record<string, MetaHumanRaceRegion>>> = {
   elf: { cheekbones: { move: [0.001, 0.002, 0.001] }, chin: { scale: [0.88, 1.05, 1] } },
   dwarf: { nose: { scale: [1.3, 1.15, 1.25], pivot: [0, 0, -1] }, brows: { scale: [1.03, 1, 1.04], pivot: [0, 0, -1], move: [0, 0, 0.002] }, jaw: { scale: [1.1, 1, 1.05], pivot: [0, 1, -1] } },
   orc: {
-    jaw: { scale: [1.2, 1.05, 1.15], pivot: [0, 1, -1] },
-    chin: { scale: [1.25, 1, 1.2], move: [0, 0, 0.005] },
-    mouth: { scale: [1.15, 1, 1.1], move: [0, 0, 0.006] },
-    brows: { scale: [1.05, 1, 1.08], pivot: [0, 0, -1], move: [0, 0, 0.004] },
-    nose: { scale: [1.35, 0.85, 0.85], pivot: [0, 0, -1] },
+    jaw: { scale: [1.3, 1.05, 1.2], pivot: [0, 1, -1] },
+    chin: { scale: [1.35, 1, 1.25], move: [0, 0, 0.006] },
+    mouth: { scale: [1.3, 1, 1.15], move: [0, 0, 0.008] },
+    brows: { scale: [1.1, 1, 1.15], pivot: [0, 0, -1], move: [0, -0.002, 0.007] },
+    nose: { scale: [1.5, 0.85, 0.9], pivot: [0, 0, -1] },
   },
   halfling: { cheeks: { scale: [1.12, 1, 1.12] }, nose: { scale: [1, 0.9, 0.9], pivot: [0, 0, -1] } },
   goblin: {
