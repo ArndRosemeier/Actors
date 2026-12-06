@@ -1,0 +1,740 @@
+// MetaHumans (Epic's MetaHuman Creator characters) as an alternative to the generated humans.
+// The files are Epic MetaHuman content built by PrivateAssets' tools/metahuman-build.mjs and live only
+// in the private PrivateAssets repo (like the library animals): never copy a .glb, texture or render of
+// them into this repo, a release or Pages.
+//
+// A set (`<baseUrl>/`) holds controls.json + controls.bin (MetaHuman Creator's body controls as vertex and
+// joint deltas on the neutral MetaHuman topology) and one folder per character with body.glb, face.glb,
+// hair.glb and look.json. Every vertex carries `_mhgeo`, its vertex on that neutral topology, so one set
+// of deltas reshapes every character. Animation: the pack's retargetable clips (UE bone names, which
+// MetaHumans share) through `Retargeter`, on a fitted skeleton built from the MetaHuman bones.
+import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { type Clip, type FittedSkeleton, type Quat, type Vec3, Retargeter, createPose, quatFromTo } from "@actors/core";
+
+export interface MetaHumanControl {
+  name: string;
+  min: number;
+  max: number;
+  /** Value of the blank MetaHuman Creator template. */
+  neutral: number;
+}
+
+interface Delta {
+  offset: number;
+  scale: number;
+}
+interface Variant {
+  control: string;
+  end: "min" | "max";
+  value: number;
+  body: Delta;
+  face?: Delta;
+  joints: Delta;
+}
+interface ControlsFile {
+  controls: MetaHumanControl[];
+  body: { count: number };
+  face: { count: number };
+  joints: string[];
+  variants: Variant[];
+}
+
+export interface MetaHumanHair {
+  groom: string;
+  melanin: number;
+  redness: number;
+  white: number;
+  roughness: number;
+}
+export interface MetaHumanLook {
+  id: string;
+  hair: Partial<Record<"hair" | "eyebrows" | "beard" | "mustache", MetaHumanHair>>;
+  /** The character's own MetaHuman Creator body measurements (where its sliders start). */
+  body: Record<string, number>;
+  /** Body index buffer: triangles under the outfit come last, from index `covered` on. */
+  cover?: { covered: number; coveredCount: number };
+  /** Outfit parts (outfit.glb), e.g. ["Shirt", "Short"]. */
+  outfit?: string[];
+}
+
+/** The shared part of a MetaHuman set: control deltas and the list of characters. Load once per page. */
+export class MetaHumanSet {
+  private constructor(
+    readonly baseUrl: string,
+    readonly controls: MetaHumanControl[],
+    readonly characters: string[],
+    private readonly file: ControlsFile,
+    private readonly data: ArrayBuffer,
+  ) {}
+
+  static async load(baseUrl: string): Promise<MetaHumanSet> {
+    const base = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
+    const [file, data, index] = await Promise.all([
+      fetch(base + "controls.json").then((r) => r.json() as Promise<ControlsFile>),
+      fetch(base + "controls.bin").then((r) => r.arrayBuffer()),
+      fetch(base + "index.json").then((r) => (r.ok ? (r.json() as Promise<{ characters: string[] }>) : { characters: [] })),
+    ]);
+    return new MetaHumanSet(base, file.controls, index.characters, file, data);
+  }
+
+  get jointNames(): string[] {
+    return this.file.joints;
+  }
+
+  /**
+   * Weighted deltas for target control values, relative to a character's own values (`from`).
+   * Moving a control from its value toward `max` blends in the "max" variant by the share of the
+   * template's way from neutral to max (likewise toward min). Each variant was made with only its
+   * control pinned and the rest left to MetaHuman's body solver, so a control also brings the
+   * proportions that statistically come with it (as a single slider in MetaHuman Creator does).
+   */
+  weights(target: Record<string, number>, from: Record<string, number>): { variant: Variant; w: number }[] {
+    return controlWeights(this.controls, this.file.variants, target, from);
+  }
+
+  /** Adds Σ w·delta (part "body" | "face" | "joints") at `index` into out[0..2]. */
+  addDelta(part: "body" | "face" | "joints", weights: { variant: Variant; w: number }[], index: number, out: Float64Array | number[]): void {
+    for (const { variant, w } of weights) {
+      const d = variant[part];
+      if (!d) continue;
+      const q = new Int16Array(this.data, d.offset + index * 6, 3);
+      const k = w * d.scale;
+      out[0] += q[0] * k;
+      out[1] += q[1] * k;
+      out[2] += q[2] * k;
+    }
+  }
+}
+
+/**
+ * Variant weights for target control values, starting from a character's own values: moving a
+ * control from `from` toward max blends in its "max" variant by the share of the template's way from
+ * neutral to max (likewise toward min); controls at their own value add nothing.
+ */
+export function controlWeights<V extends { control: string; end: "min" | "max" }>(
+  controls: MetaHumanControl[],
+  variants: V[],
+  target: Record<string, number>,
+  from: Record<string, number>,
+): { variant: V; w: number }[] {
+  const out: { variant: V; w: number }[] = [];
+  for (const c of controls) {
+    const t = target[c.name];
+    if (t === undefined) continue;
+    const f = from[c.name] ?? c.neutral;
+    const end = t >= f ? "max" : "min";
+    const span = end === "max" ? c.max - c.neutral : c.neutral - c.min;
+    const w = span > 0 ? Math.abs(t - f) / span : 0;
+    const variant = variants.find((v) => v.control === c.name && v.end === end);
+    if (variant && w > 1e-4) out.push({ variant, w });
+  }
+  return out;
+}
+
+export interface MetaHumanLoadOptions {
+  /** Show the hair cards (scalp hair, brows, beard). Default true. */
+  hair?: boolean;
+  /** Load the character's outfit (MetaHuman Creator's default garment) and wear it. Default true. */
+  outfit?: boolean;
+}
+
+interface Deformable {
+  mesh: THREE.Mesh;
+  part: "body" | "face";
+  rest: Float32Array; // local-space rest positions
+  restNormal: Float32Array;
+  baseFaceNormal: Float32Array; // welded normals of the unmorphed rest (local)
+  geo: Uint16Array;
+  toLocal: THREE.Matrix3; // model-space delta -> mesh-local delta
+  weld: Uint32Array; // vertex -> representative vertex (same position)
+}
+
+const Y: Vec3 = [0, 1, 0];
+
+/**
+ * One MetaHuman: body, face and hair cards on one skeleton (the face's FACIAL_* joints hang from the
+ * body's head), reshaped by MetaHuman Creator's body controls and animated by Actors clips.
+ */
+export class MetaHuman {
+  readonly object = new THREE.Group();
+  readonly bones = new Map<string, THREE.Bone>();
+  private readonly skeletons: THREE.Skeleton[] = [];
+  private readonly deformables: Deformable[] = [];
+  private readonly cards: { mesh: THREE.Mesh; rest: Float32Array; geo: Uint16Array; model: THREE.Matrix4; toLocal: THREE.Matrix3 }[] = [];
+  /** Rest pose in model space (relative to `object`), as loaded. */
+  private readonly restModel = new Map<THREE.Object3D, THREE.Matrix4>();
+  private readonly restLocal = new Map<THREE.Bone, { p: THREE.Vector3; q: THREE.Quaternion; s: THREE.Vector3 }>();
+  private readonly jointRest = new Map<string, THREE.Vector3>();
+  private shapeWeights: { variant: Variant; w: number }[] = [];
+  private fitted!: FittedSkeleton;
+  private fittedBones: THREE.Bone[] = [];
+  private retargeter?: Retargeter;
+  private clip?: Clip;
+  private time = 0;
+  private readonly pose = createPose(1);
+  private headCards = new THREE.Group();
+  private bodyMesh!: THREE.SkinnedMesh;
+  private readonly outfitMeshes: THREE.SkinnedMesh[] = [];
+  body: Record<string, number>;
+
+  private constructor(
+    readonly set: MetaHumanSet,
+    readonly look: MetaHumanLook,
+  ) {
+    this.body = { ...look.body };
+    this.object.name = `MetaHuman ${look.id}`;
+  }
+
+  static async load(set: MetaHumanSet, id: string, options: MetaHumanLoadOptions = {}): Promise<MetaHuman> {
+    const dir = `${set.baseUrl}${id}/`;
+    const loader = new GLTFLoader();
+    const look = await fetch(dir + "look.json").then((r) => r.json() as Promise<MetaHumanLook>);
+    const wantHair = options.hair !== false && Object.keys(look.hair ?? {}).length > 0;
+    const wantOutfit = options.outfit !== false && !!look.outfit?.length && !!look.cover;
+    const [body, face, hair, outfit] = await Promise.all([
+      loader.loadAsync(dir + "body.glb"),
+      loader.loadAsync(dir + "face.glb"),
+      wantHair ? loader.loadAsync(dir + "hair.glb") : undefined,
+      wantOutfit ? loader.loadAsync(dir + "outfit.glb") : undefined,
+    ]);
+    const mh = new MetaHuman(set, look);
+    mh.assemble(body.scene, face.scene, hair?.scene, outfit?.scene);
+    return mh;
+  }
+
+  // ------------------------------------------------------------------ assembly
+  private assemble(body: THREE.Object3D, face: THREE.Object3D, hair?: THREE.Object3D, outfit?: THREE.Object3D): void {
+    this.object.add(body);
+    this.object.updateMatrixWorld(true);
+    const bodyMesh = findSkinned(body);
+    plainAttributes(bodyMesh.geometry);
+    this.bodyMesh = bodyMesh;
+    for (const b of bodyMesh.skeleton.bones) this.bones.set(b.name, b);
+    // Face (and outfit): reuse the body's bones; hang the face-only joints (FACIAL_*) under the body's bones.
+    const faceMeshes = this.adopt(face);
+    if (outfit) this.outfitMeshes.push(...this.adopt(outfit));
+    const all = [bodyMesh, ...faceMeshes, ...this.outfitMeshes];
+    for (const m of all) {
+      this.skeletons.push(m.skeleton);
+      m.frustumCulled = false;
+      m.castShadow = true;
+      m.receiveShadow = true;
+    }
+    // Rest pose
+    this.object.updateMatrixWorld(true);
+    const inv = this.object.matrixWorld.clone().invert();
+    for (const b of this.bones.values()) {
+      this.restModel.set(b, inv.clone().multiply(b.matrixWorld));
+      this.restLocal.set(b, { p: b.position.clone(), q: b.quaternion.clone(), s: b.scale.clone() });
+      this.jointRest.set(b.name, new THREE.Vector3().setFromMatrixPosition(inv.clone().multiply(b.matrixWorld)));
+    }
+    for (const m of all) this.deformables.push(...deformablesOf(m, faceMeshes.includes(m) ? "face" : "body", inv));
+    this.materials(all);
+    if (hair) this.attachHair(hair, inv);
+    this.setOutfit(this.outfitMeshes.length > 0);
+    this.buildFitted();
+  }
+
+  /** Skinned meshes of a glTF scene, rebound to this character's bones (joints it lacks are hung under their parent). */
+  private adopt(scene: THREE.Object3D): THREE.SkinnedMesh[] {
+    scene.updateMatrixWorld(true);
+    const meshes: THREE.SkinnedMesh[] = [];
+    scene.traverse((o) => { if ((o as THREE.SkinnedMesh).isSkinnedMesh) meshes.push(o as THREE.SkinnedMesh); });
+    if (!meshes.length) return meshes;
+    const skel = meshes[0].skeleton;
+    for (const b of skel.bones) {
+      if (this.bones.has(b.name)) continue;
+      const parent = b.parent as THREE.Bone;
+      if (parent && this.bones.has(parent.name) && parent !== this.bones.get(parent.name)) {
+        const keep = b.matrixWorld.clone();
+        const np = this.bones.get(parent.name)!;
+        np.add(b);
+        b.matrix.copy(np.matrixWorld.clone().invert().multiply(keep));
+        b.matrix.decompose(b.position, b.quaternion, b.scale);
+      }
+    }
+    for (const b of skel.bones) if (!this.bones.has(b.name)) this.bones.set(b.name, b);
+    this.object.add(scene);
+    this.object.updateMatrixWorld(true);
+    for (const m of meshes) {
+      plainAttributes(m.geometry);
+      const bones = m.skeleton.bones.map((b) => this.bones.get(b.name)!);
+      // Same bind as before (inverse binds stay valid: the bones sit where the scene's own ones did).
+      const sk = new THREE.Skeleton(bones, m.skeleton.boneInverses.map((x) => x.clone()));
+      m.bind(sk, m.bindMatrix);
+    }
+    // Drop the scene's now unused skeleton objects (its copies of body bones).
+    const root = skel.bones.find((b) => !(b.parent as THREE.Bone)?.isBone);
+    if (root && root !== this.bones.get(root.name)) root.parent?.remove(root);
+    return meshes;
+  }
+
+  /** Whether this character has an outfit (outfit.glb loaded). */
+  get hasOutfit(): boolean {
+    return this.outfitMeshes.length > 0;
+  }
+
+  /** Wears the outfit, or not (then the whole body shows, in the underwear of its skin texture). */
+  setOutfit(on: boolean): void {
+    const wear = on && this.hasOutfit && !!this.look.cover;
+    for (const m of this.outfitMeshes) m.visible = wear;
+    this.bodyMesh.geometry.setDrawRange(0, wear ? this.look.cover!.covered : Infinity);
+  }
+
+  private attachHair(hair: THREE.Object3D, inv: THREE.Matrix4): void {
+    hair.updateMatrixWorld(true);
+    const head = this.bones.get("head")!;
+    head.add(this.headCards);
+    hair.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const g = mesh.geometry;
+      plainAttributes(g);
+      const geoAttr = g.getAttribute("_mhgeo");
+      const model = inv.clone().multiply(mesh.matrixWorld);
+      const kind = (mesh.material as THREE.Material).name.split(":")[0] as keyof MetaHumanLook["hair"];
+      mesh.material = hairMaterial(mesh.material as THREE.MeshStandardMaterial, this.look.hair[kind], kind === "hair" ? 0.3 : 0.12);
+      mesh.castShadow = true;
+      this.cards.push({
+        mesh,
+        rest: (g.getAttribute("position").array as Float32Array).slice(),
+        geo: geoAttr ? Uint16Array.from(geoAttr.array as ArrayLike<number>) : new Uint16Array(0),
+        model,
+        toLocal: new THREE.Matrix3().setFromMatrix4(model).invert(),
+      });
+    });
+    for (const c of this.cards) this.headCards.add(c.mesh);
+    this.placeCards();
+  }
+
+  private placeCards(): void {
+    const headRest = this.restModel.get(this.bones.get("head")!)!;
+    const inv = headRest.clone().invert();
+    for (const c of this.cards) {
+      c.mesh.matrixAutoUpdate = false;
+      c.mesh.matrix.copy(inv).multiply(c.model);
+      c.mesh.matrixWorldNeedsUpdate = true;
+    }
+  }
+
+  private materials(meshes: THREE.SkinnedMesh[]): void {
+    for (const m of meshes) {
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats as THREE.MeshStandardMaterial[]) {
+        if (/skin|head/.test(mat.name)) {
+          mat.envMapIntensity = 0.6;
+          mat.roughness = 1;
+        }
+        if (mat.name === "lashes") {
+          mat.alphaToCoverage = true;
+          mat.side = THREE.DoubleSide;
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ body controls
+  /** Controls of this set, with this character's own values. */
+  get controls(): (MetaHumanControl & { value: number; own: number })[] {
+    return this.set.controls.map((c) => ({ ...c, own: this.look.body[c.name] ?? c.neutral, value: this.body[c.name] ?? this.look.body[c.name] ?? c.neutral }));
+  }
+
+  /** Reshapes the body: target MetaHuman Creator measurements (cm, or -2..2 for Fat, Masculine/Feminine, Muscularity). */
+  setBody(values: Record<string, number>): void {
+    Object.assign(this.body, values);
+    this.shapeWeights = this.set.weights(this.body, this.look.body);
+    this.applyShape();
+  }
+
+  private applyShape(): void {
+    const W = this.shapeWeights;
+    const d = new Float64Array(3);
+    const v = new THREE.Vector3();
+    for (const def of this.deformables) {
+      const pos = def.mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+      const arr = pos.array as Float32Array;
+      const n = def.geo.length;
+      for (let i = 0; i < n; i++) {
+        d[0] = d[1] = d[2] = 0;
+        if (W.length) this.set.addDelta(def.part, W, def.geo[i], d);
+        v.set(d[0], d[1], d[2]).applyMatrix3(def.toLocal);
+        arr[i * 3] = def.rest[i * 3] + v.x;
+        arr[i * 3 + 1] = def.rest[i * 3 + 1] + v.y;
+        arr[i * 3 + 2] = def.rest[i * 3 + 2] + v.z;
+      }
+      pos.needsUpdate = true;
+      reNormal(def);
+      def.mesh.geometry.computeBoundingSphere();
+    }
+    // Joints: new rest positions (model space), rotations unchanged.
+    const names = this.set.jointNames;
+    const index = new Map(names.map((n, i) => [n, i]));
+    const newModel = new Map<THREE.Bone, THREE.Matrix4>();
+    const world = (b: THREE.Bone): THREE.Matrix4 => {
+      let m = newModel.get(b);
+      if (m) return m;
+      const rest = this.restModel.get(b)!;
+      const k = index.get(b.name);
+      const p = this.jointRest.get(b.name)!.clone();
+      if (k !== undefined && W.length) {
+        d[0] = d[1] = d[2] = 0;
+        this.set.addDelta("joints", W, k, d);
+        p.x += d[0]; p.y += d[1]; p.z += d[2];
+      }
+      m = rest.clone().setPosition(p);
+      newModel.set(b, m);
+      return m;
+    };
+    for (const b of this.bones.values()) world(b);
+    // Locals from the new model-space rest; the root bone's parent chain is static.
+    for (const b of this.bones.values()) {
+      const parent = b.parent as THREE.Bone;
+      const pm = parent?.isBone ? newModel.get(parent)! : this.parentModel(b);
+      const local = pm.clone().invert().multiply(newModel.get(b)!);
+      const r = this.restLocal.get(b)!;
+      local.decompose(r.p, new THREE.Quaternion(), new THREE.Vector3());
+    }
+    for (const [b, m] of newModel) this.restModel.set(b, m);
+    for (const b of this.bones.values()) this.jointRest.get(b.name)!.setFromMatrixPosition(this.restModel.get(b)!);
+    this.rebind();
+    // Hair cards: vertex deltas from the face, placement from the new head joint.
+    for (const c of this.cards) {
+      const pos = c.mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+      const arr = pos.array as Float32Array;
+      for (let i = 0; i < c.geo.length; i++) {
+        d[0] = d[1] = d[2] = 0;
+        if (W.length) this.set.addDelta("face", W, c.geo[i], d);
+        v.set(d[0], d[1], d[2]).applyMatrix3(c.toLocal);
+        arr[i * 3] = c.rest[i * 3] + v.x;
+        arr[i * 3 + 1] = c.rest[i * 3 + 1] + v.y;
+        arr[i * 3 + 2] = c.rest[i * 3 + 2] + v.z;
+      }
+      pos.needsUpdate = true;
+      c.mesh.geometry.computeBoundingSphere();
+    }
+    this.placeCards();
+    this.buildFitted();
+  }
+
+  /** Model-space matrix of a bone's non-bone parent (static: the glTF nodes above the root joint). */
+  private parentModel(b: THREE.Object3D): THREE.Matrix4 {
+    const m = new THREE.Matrix4();
+    const chain: THREE.Object3D[] = [];
+    for (let p = b.parent; p && p !== this.object; p = p.parent) chain.unshift(p);
+    for (const p of chain) {
+      p.updateMatrix();
+      m.multiply(p.matrix);
+    }
+    return m;
+  }
+
+  /** Sets every bone to the (new) rest pose and recomputes the inverse binds. */
+  private rebind(): void {
+    const saved = new Map<THREE.Bone, [THREE.Vector3, THREE.Quaternion]>();
+    for (const b of this.bones.values()) {
+      saved.set(b, [b.position.clone(), b.quaternion.clone()]);
+      const r = this.restLocal.get(b)!;
+      b.position.copy(r.p);
+      b.quaternion.copy(r.q);
+      b.scale.copy(r.s);
+    }
+    this.object.updateMatrixWorld(true);
+    for (const s of this.skeletons) s.calculateInverses();
+    this.object.traverse((o) => {
+      const m = o as THREE.SkinnedMesh;
+      if (m.isSkinnedMesh) m.bind(m.skeleton, m.matrixWorld);
+    });
+    for (const [b, [p, q]] of saved) {
+      if (b.name !== "pelvis") b.position.copy(this.restLocal.get(b)!.p);
+      else b.position.copy(p);
+      b.quaternion.copy(q);
+    }
+  }
+
+  // ------------------------------------------------------------------ animation
+  /** Fitted skeleton (Actors' convention: model space, +Y along each bone) for the retargeter. */
+  private buildFitted(): void {
+    const bones = [...this.bones.values()].filter((b) => !b.name.startsWith("FACIAL_"));
+    const idx = new Map(bones.map((b, i) => [b, i]));
+    const heads: Vec3[] = bones.map((b) => this.jointRest.get(b.name)!.toArray() as Vec3);
+    const childOf = (b: THREE.Bone): THREE.Bone | undefined => {
+      const pref = TAIL_CHILD[b.name];
+      const kids = b.children.filter((c) => (c as THREE.Bone).isBone && idx.has(c as THREE.Bone)) as THREE.Bone[];
+      return (pref && kids.find((k) => k.name === pref)) || kids.find((k) => !/twist|corrective|_pec|latissimus|bicep|tricep/i.test(k.name)) || kids[0];
+    };
+    const tails: Vec3[] = bones.map((b, i) => {
+      const c = childOf(b);
+      if (c) return heads[idx.get(c)!];
+      const p = b.parent as THREE.Bone;
+      const ph = p && idx.has(p) ? heads[idx.get(p)!] : [heads[i][0], heads[i][1] - 0.05, heads[i][2]];
+      const dir = [heads[i][0] - ph[0], heads[i][1] - ph[1], heads[i][2] - ph[2]];
+      const l = Math.hypot(...dir) || 1;
+      return [heads[i][0] + (dir[0] / l) * 0.05, heads[i][1] + (dir[1] / l) * 0.05, heads[i][2] + (dir[2] / l) * 0.05] as Vec3;
+    });
+    const worldQ: Quat[] = bones.map((_, i) => {
+      const dir = [tails[i][0] - heads[i][0], tails[i][1] - heads[i][1], tails[i][2] - heads[i][2]];
+      const l = Math.hypot(...dir);
+      return l > 1e-6 ? quatFromTo(Y, [dir[0] / l, dir[1] / l, dir[2] / l]) : [0, 0, 0, 1];
+    });
+    const parents = Int32Array.from(bones.map((b) => (idx.has(b.parent as THREE.Bone) ? idx.get(b.parent as THREE.Bone)! : -1)));
+    const conj = (q: Quat): Quat => [-q[0], -q[1], -q[2], q[3]];
+    const localRotations = bones.map((_, i) => (parents[i] < 0 ? worldQ[i] : qmul(conj(worldQ[parents[i]]), worldQ[i])));
+    const localPositions = bones.map((_, i) => {
+      const p = parents[i];
+      if (p < 0) return heads[i];
+      const d: Vec3 = [heads[i][0] - heads[p][0], heads[i][1] - heads[p][1], heads[i][2] - heads[p][2]];
+      return qrot(conj(worldQ[p]), d);
+    });
+    this.fitted = {
+      names: bones.map((b) => b.name),
+      parents,
+      heads,
+      tails,
+      worldRotations: worldQ.map(mat3FromQuat),
+      localPositions,
+      localRotations,
+    };
+    this.fittedBones = bones;
+    this.fittedWorld = worldQ;
+    if (this.clip) this.retargeter = new Retargeter(this.fitted, this.clip, { inPlace: "drift" });
+  }
+  private fittedWorld: Quat[] = [];
+
+  /** Plays a retargetable Actors clip (`ActorRuntime.loadClip`). */
+  play(clip: Clip): void {
+    this.clip = clip;
+    this.time = 0;
+    this.retargeter = new Retargeter(this.fitted, clip, { inPlace: "drift" });
+  }
+
+  stop(): void {
+    this.clip = undefined;
+    this.retargeter = undefined;
+    for (const b of this.bones.values()) {
+      const r = this.restLocal.get(b)!;
+      b.position.copy(r.p);
+      b.quaternion.copy(r.q);
+    }
+  }
+
+  update(dt: number): void {
+    const rt = this.retargeter;
+    if (!rt) return;
+    this.time += dt;
+    const n = this.fitted.names.length;
+    if (this.pose.rotations.length !== n * 4) Object.assign(this.pose, createPose(n));
+    rt.sampleInto(this.time, this.pose);
+    const R = this.pose.rotations;
+    const W: Quat[] = new Array(n);
+    const P = this.fitted.parents;
+    const modelQ = new Array<THREE.Quaternion>(n);
+    const tmp = new THREE.Quaternion();
+    for (let i = 0; i < n; i++) {
+      const r: Quat = [R[i * 4], R[i * 4 + 1], R[i * 4 + 2], R[i * 4 + 3]];
+      W[i] = P[i] < 0 ? r : qmul(W[P[i]], r);
+      // Change since bind in model space, applied to the three bone's own bind orientation.
+      const B = this.fittedWorld[i];
+      const D = qmul(W[i], [-B[0], -B[1], -B[2], B[3]]);
+      const bone = this.fittedBones[i];
+      const rest = this.restModel.get(bone)!;
+      const restQ = tmp.setFromRotationMatrix(rest);
+      modelQ[i] = new THREE.Quaternion(D[0], D[1], D[2], D[3]).multiply(restQ);
+      const parentQ = P[i] >= 0 ? modelQ[P[i]] : new THREE.Quaternion().setFromRotationMatrix(this.parentModel(bone));
+      bone.quaternion.copy(parentQ.clone().invert().multiply(modelQ[i]));
+    }
+    // Root motion bone (pelvis): model position from the pose, into its parent's frame.
+    const ri = this.pose.rootIndex;
+    const pi = P[ri];
+    const rp: Vec3 = [this.pose.root[0], this.pose.root[1], this.pose.root[2]];
+    const model = pi < 0 ? rp : add(this.fitted.heads[pi], qrot(W[pi], rp));
+    const bone = this.fittedBones[ri];
+    const parentM = pi >= 0 ? this.poseModel(pi, modelQ) : this.parentModel(bone);
+    bone.position.copy(new THREE.Vector3(...model).applyMatrix4(parentM.clone().invert()));
+  }
+
+  /** Model matrix of fitted bone i in the current pose (rotation from modelQ, position from the chain). */
+  private poseModel(i: number, modelQ: THREE.Quaternion[]): THREE.Matrix4 {
+    const bone = this.fittedBones[i];
+    this.object.updateMatrixWorld(true);
+    const inv = this.object.matrixWorld.clone().invert();
+    void modelQ;
+    return inv.multiply(bone.matrixWorld);
+  }
+
+  dispose(): void {
+    this.object.removeFromParent();
+    this.object.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      m.geometry.dispose();
+      for (const mat of Array.isArray(m.material) ? m.material : [m.material]) {
+        for (const v of Object.values(mat)) if (v instanceof THREE.Texture) v.dispose();
+        mat.dispose();
+      }
+    });
+  }
+}
+
+/** Preferred child that a bone points at (the retargeter aligns limb bones by this direction). */
+const TAIL_CHILD: Record<string, string> = {
+  pelvis: "spine_01", spine_01: "spine_02", spine_02: "spine_03", spine_03: "spine_04", spine_04: "spine_05", spine_05: "neck_01",
+  neck_01: "neck_02", neck_02: "head",
+  ...Object.fromEntries(["l", "r"].flatMap((s) => [
+    [`clavicle_${s}`, `upperarm_${s}`], [`upperarm_${s}`, `lowerarm_${s}`], [`lowerarm_${s}`, `hand_${s}`], [`hand_${s}`, `middle_metacarpal_${s}`],
+    [`thigh_${s}`, `calf_${s}`], [`calf_${s}`, `foot_${s}`], [`foot_${s}`, `ball_${s}`],
+    ...["index", "middle", "ring", "pinky", "thumb"].flatMap((f) => [[`${f}_01_${s}`, `${f}_02_${s}`], [`${f}_02_${s}`, `${f}_03_${s}`]]),
+  ])),
+};
+
+/** Interleaved attributes -> plain ones (the shape code writes positions and normals in place). */
+function plainAttributes(g: THREE.BufferGeometry): void {
+  for (const [name, a] of Object.entries(g.attributes)) {
+    if ((a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) g.setAttribute(name, (a as THREE.InterleavedBufferAttribute).clone());
+  }
+}
+
+function findSkinned(o: THREE.Object3D): THREE.SkinnedMesh {
+  let out: THREE.SkinnedMesh | undefined;
+  o.traverse((x) => { if (!out && (x as THREE.SkinnedMesh).isSkinnedMesh) out = x as THREE.SkinnedMesh; });
+  if (!out) throw new Error("no skinned mesh");
+  return out;
+}
+
+/** Per drawn mesh: rest data, the neutral-topology index and the model->local delta transform. */
+function deformablesOf(m: THREE.SkinnedMesh, part: "body" | "face", inv: THREE.Matrix4): Deformable[] {
+  const g = m.geometry;
+  const geoAttr = g.getAttribute("_mhgeo");
+  if (!geoAttr) return [];
+  // Model position of a rest vertex: (object⁻¹ · bone0 · boneInverse0 · bindMatrix) · v.
+  const L = inv.clone().multiply(m.skeleton.bones[0].matrixWorld).multiply(m.skeleton.boneInverses[0]).multiply(m.bindMatrix);
+  const toLocal = new THREE.Matrix3().setFromMatrix4(L).invert();
+  const pos = g.getAttribute("position").array as Float32Array;
+  const def: Deformable = {
+    mesh: m,
+    part,
+    rest: pos.slice(),
+    restNormal: (g.getAttribute("normal").array as Float32Array).slice(),
+    baseFaceNormal: new Float32Array(pos.length),
+    geo: Uint16Array.from(geoAttr.array as ArrayLike<number>),
+    toLocal,
+    weld: weldMap(pos),
+  };
+  def.baseFaceNormal = weldedNormals(g.index!.array, pos, def.weld);
+  return [def];
+}
+
+function weldMap(pos: Float32Array): Uint32Array {
+  const n = pos.length / 3, out = new Uint32Array(n), seen = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    const k = `${Math.round(pos[i * 3] * 1e5)},${Math.round(pos[i * 3 + 1] * 1e5)},${Math.round(pos[i * 3 + 2] * 1e5)}`;
+    const j = seen.get(k);
+    if (j === undefined) { seen.set(k, i); out[i] = i; } else out[i] = j;
+  }
+  return out;
+}
+
+function weldedNormals(index: ArrayLike<number>, pos: Float32Array, weld: Uint32Array): Float32Array {
+  const n = new Float32Array(pos.length);
+  for (let t = 0; t < index.length; t += 3) {
+    const a = weld[index[t]], b = weld[index[t + 1]], c = weld[index[t + 2]];
+    const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
+    const ux = pos[b * 3] - ax, uy = pos[b * 3 + 1] - ay, uz = pos[b * 3 + 2] - az;
+    const vx = pos[c * 3] - ax, vy = pos[c * 3 + 1] - ay, vz = pos[c * 3 + 2] - az;
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    for (const k of [a, b, c]) { n[k * 3] += nx; n[k * 3 + 1] += ny; n[k * 3 + 2] += nz; }
+  }
+  for (let i = 0; i < weld.length; i++) if (weld[i] !== i) { const j = weld[i]; n[i * 3] = n[j * 3]; n[i * 3 + 1] = n[j * 3 + 1]; n[i * 3 + 2] = n[j * 3 + 2]; }
+  for (let i = 0; i < n.length; i += 3) { const l = Math.hypot(n[i], n[i + 1], n[i + 2]) || 1; n[i] /= l; n[i + 1] /= l; n[i + 2] /= l; }
+  return n;
+}
+
+/** Authored normals plus the change of the welded normals since the rest shape (keeps hard edges and baked detail). */
+function reNormal(def: Deformable): void {
+  const g = def.mesh.geometry;
+  const pos = g.getAttribute("position").array as Float32Array;
+  const now = weldedNormals(g.index!.array, pos, def.weld);
+  const nAttr = g.getAttribute("normal") as THREE.BufferAttribute;
+  const out = nAttr.array as Float32Array;
+  for (let i = 0; i < out.length; i += 3) {
+    const x = def.restNormal[i] + now[i] - def.baseFaceNormal[i], y = def.restNormal[i + 1] + now[i + 1] - def.baseFaceNormal[i + 1], z = def.restNormal[i + 2] + now[i + 2] - def.baseFaceNormal[i + 2];
+    const l = Math.hypot(x, y, z) || 1;
+    out[i] = x / l; out[i + 1] = y / l; out[i + 2] = z / l;
+  }
+  nAttr.needsUpdate = true;
+}
+
+/**
+ * Hair cards: coverage in the texture's alpha, colour from MetaHuman's melanin model (UE's
+ * absorption coefficients for eumelanin/pheomelanin), per-strand variation and grey strands from the
+ * atlas' seed channel (stored in red).
+ */
+function hairMaterial(src: THREE.MeshStandardMaterial, hair: MetaHumanHair | undefined, alphaTest: number): THREE.MeshStandardMaterial {
+  const h = hair ?? { melanin: 0.5, redness: 0.2, white: 0, roughness: 0.4, groom: "" };
+  const mel = -Math.log(Math.max(1 - Math.min(Math.max(h.melanin, 0), 1), 1e-4));
+  const eu = mel * (1 - h.redness), ph = mel * h.redness;
+  const absorb = [eu * 0.506 + ph * 0.343, eu * 0.841 + ph * 0.733, eu * 1.653 + ph * 1.924];
+  // Linear albedo after the light's way through the fibre (in and out, plus some scattering between
+  // fibres: ~2.5 fibre widths), desaturated 40% for the white specular a card can't show: melanin 0.9
+  // reads dark brown, 0.5 mid brown, 0.2 ash blonde.
+  const fibre = absorb.map((a) => Math.exp(-a * 2.5));
+  const luma = 0.2126 * fibre[0] + 0.7152 * fibre[1] + 0.0722 * fibre[2];
+  const colour = new THREE.Color(...fibre.map((c) => c * 0.6 + luma * 0.4) as [number, number, number]);
+  const mat = new THREE.MeshStandardMaterial({
+    name: src.name,
+    color: colour,
+    alphaMap: null,
+    roughness: Math.min(1, 0.35 + h.roughness * 0.5),
+    metalness: 0,
+    side: THREE.DoubleSide,
+    alphaTest, // brows and beards are sparse fine hairs: their mipmapped coverage needs a lower cut
+    alphaToCoverage: true,
+    transparent: false,
+  });
+  const map = src.map;
+  if (map) {
+    map.colorSpace = THREE.NoColorSpace;
+    mat.map = map;
+    mat.onBeforeCompile = (s) => {
+      s.uniforms.hairWhite = { value: h.white };
+      s.fragmentShader = s.fragmentShader
+        .replace("#include <common>", "#include <common>\nuniform float hairWhite;")
+        .replace(
+          "#include <map_fragment>",
+          `vec4 hairTex = texture2D( map, vMapUv );
+           float seed = hairTex.r;
+           vec3 strand = diffuseColor.rgb * mix( 0.7, 1.35, seed ) * mix( 0.75, 1.0, hairTex.g );
+           strand = mix( strand, vec3( 0.75 ), step( seed, hairWhite * 0.85 ) );
+           diffuseColor = vec4( strand, diffuseColor.a * hairTex.a );`,
+        );
+    };
+    mat.customProgramCacheKey = () => "metahuman-hair";
+  }
+  return mat;
+}
+
+// ------------------------------------------------------------------ small quaternion helpers
+function qmul(a: Quat, b: Quat): Quat {
+  return [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  ];
+}
+function qrot(q: Quat, v: Vec3): Vec3 {
+  const p = qmul(qmul(q, [v[0], v[1], v[2], 0]), [-q[0], -q[1], -q[2], q[3]]);
+  return [p[0], p[1], p[2]];
+}
+function add(a: Vec3, b: Vec3): Vec3 {
+  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+}
+function mat3FromQuat(q: Quat): Float64Array {
+  const [x, y, z, w] = q;
+  // Column-major like the rest of @actors/core (m[col * 3 + row]).
+  return new Float64Array([
+    1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w),
+    2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w),
+    2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y),
+  ]);
+}

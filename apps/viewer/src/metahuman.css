@@ -1,0 +1,6 @@
+.mh-panel label { grid-template-columns: 112px minmax(0, 1fr) 42px; }
+.mh-panel label span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mh-panel label span:last-child { text-align: right; font-variant-numeric: tabular-nums; font-size: 11px; }
+.mh-panel label input[type="range"] { width: 100%; min-width: 0; }
+.mh-panel label.mh-check { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
+.mh-panel code { background: #272a31; padding: 1px 5px; border-radius: 4px; }

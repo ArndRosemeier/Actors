@@ -359,6 +359,31 @@ figures.play(stag, "walk", { speed: groundSpeed / (deer.speedOf("Walk") * s) });
 - Baking takes 20 to 200 ms on the main thread per kind (all of its clips at `fps`); do it when an animal first comes near, not every frame. `setDeform` sizes are not baked, and `pose` refuses a library kind (it plays its baked clips only).
 
 
+## MetaHumans (Epic, private)
+
+An alternative to the generated humans: the 20 MetaHuman Creator presets (14 women, 6 men) from Unreal Engine 5.8, with their skin, eyes, teeth, hair cards and default outfit, reshaped by MetaHuman Creator's 29 body controls and animated with the human pack's clips. They are Epic MetaHuman content, so like the library animals they are **not** in Actors, its releases or its Pages site: they live in [ArndRosemeier/PrivateAssets](https://github.com/ArndRosemeier/PrivateAssets) under `metahuman/` (built from UE exports by `tools/metahuman-build.mjs` there). Ship them only inside a built game, never as files of their own (check Epic's MetaHuman licence terms before a release); copy them into your game the same way as the library animals (submodule, then copy `metahuman/` into `public/` before `dev`/`build`, git-ignored).
+
+```ts
+import { ActorRuntime } from "@actors/core";
+import { MetaHuman, MetaHumanSet } from "@actors/three";
+
+const set = await MetaHumanSet.load("./metahuman/");          // controls + character list, once per page
+const mh = await MetaHuman.load(set, "Sunita", { hair: true, outfit: true });
+scene.add(mh.object);                                         // +Y up, faces +Z, metres, feet at the origin
+const runtime = await ActorRuntime.shared("./packs/human/manifest.json");
+mh.play(await runtime.loadClip("idle"));                      // any retargetable clip of the human pack
+// every frame:
+mh.update(dt);
+```
+
+- **Body controls.** `mh.controls` lists MetaHuman Creator's body measurements (Height, Chest, Waist, Hip, Inseam, Upper Arm Length, ... in cm; Fat, Muscularity and Masculine/Feminine from -2 to 2) with their range and this character's own value. `mh.setBody({ Height: 182, Waist: 80 })` reshapes body, face, hair cards, outfit and skeleton together; a clip keeps playing on the new proportions. Each control moves the body as the single slider does in MetaHuman Creator: MetaHuman's body solver brings the proportions that statistically come with it (a taller body also gets longer legs). Controls add up linearly, which is close to the solver for a few controls at once and drifts for many at their extremes. `setBody({ ...mh.look.body })` goes back to the preset.
+- **Outfit.** Presets wear MetaHuman Creator's default garment (T-shirt and shorts). `mh.setOutfit(false)` takes it off; the whole body then shows in the underwear of its skin texture. `mh.hasOutfit` says whether there is one.
+- **Hair** are MetaHuman's hair cards (LOD1) for scalp hair, eyebrows, beard and moustache, with the preset's hair colour from MetaHuman's melanin model; `{ hair: false }` leaves them out. Eyelashes are the face's own lash cards.
+- **Animation.** `play(clip)` retargets an Actors clip (UE bone names, which MetaHumans share) onto the MetaHuman skeleton with the `Retargeter`; the pelvis takes the clip's root motion with "drift" (stays near the origin). No facial animation yet (the face is a still).
+- Cost: about 8 MB per character (body ~25k vertices, face ~19k, cards ~20k; textures 2K WebP) plus 20 MB of controls. Shape changes run on the CPU (a few ms per `setBody`), skinning on the GPU as usual.
+
+To preview, serve PrivateAssets' `metahuman/` folder (with CORS) and open `metahuman.html?base=<its URL>` from `npm run dev`: character, clip, outfit and a slider per body control.
+
 ## Hero costumes
 
 Capes (that swing in Engine), collars, masks, belts and chest emblems with their finishes: see
