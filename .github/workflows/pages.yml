@@ -36,7 +36,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      # CI test budget: the tests of every push finish within 2 minutes (CLAUDE.md); slow ones go to slow.yml.
+      - name: Tests (2 minute budget)
+        timeout-minutes: 2
+        run: npm test
       # The generated packs only change with the importers, the packages they import and the
       # lockfile, so a run that touches none of them reuses the last packs (exact key only).
       # The lockfile counts without our own package versions, so a release bump reuses them too.
@@ -63,7 +66,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+      - name: Rust golden test (build)
+        run: cargo test --manifest-path rust/Cargo.toml --test golden --test parts --test robot --test face_rig --no-run
       - name: Rust golden test
+        timeout-minutes: 2
         run: |
           npx tsx rust/golden/export-data.ts
           git diff --exit-code rust/crates/actors-human/data rust/crates/actors-generator/data || (echo "Rust data tables are stale: run npx tsx rust/golden/export-data.ts" && exit 1)
@@ -74,17 +80,7 @@ jobs:
           npx tsx rust/golden/dump-robot.ts apps/viewer/public/packs "$RUNNER_TEMP/golden"
           ACTORS_PACKS=apps/viewer/public/packs ACTORS_GOLDEN="$RUNNER_TEMP/golden" cargo test --manifest-path rust/Cargo.toml --test golden --test parts --test robot --test face_rig -- --nocapture
       - run: npm run build
-      # Garment clipping may only go down: every outfit, two bodies, four poses, measured against
-      # apps/viewer/scripts/clipping-baseline.json (about 6 minutes; see scripts/clipping-gate.mjs).
-      - name: Clipping gate
-        working-directory: apps/viewer
-        run: |
-          # The runner's own Chrome (Playwright's download does not support every runner image).
-          export CHROMIUM_PATH="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
-          echo "browser: $CHROMIUM_PATH"
-          npx vite --port 5173 --strictPort > "$RUNNER_TEMP/vite.log" 2>&1 &
-          for i in $(seq 1 60); do curl -sf http://localhost:5173/ > /dev/null && break; sleep 2; done
-          node scripts/clipping-gate.mjs http://localhost:5173/
+      # The garment clipping gate (about 4 minutes) is in the slow suite: slow.yml.
       # A fresh Vite + TypeScript app installs the package tarballs, typechecks and builds.
       - run: npm run check:consumer
       # Release tarballs (dependencies point at the release URLs) plus the asset packs archive.
