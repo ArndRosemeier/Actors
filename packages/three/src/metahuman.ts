@@ -1918,16 +1918,14 @@ export class MetaHuman {
         const inv = c.model.clone().invert();
         const p = [0, 0, 0];
         const fe = this.raceFaceEdit;
-        const ear = this.race?.ear;
         for (let i = 0; i < c.rest.length / 3; i++) {
           v.fromArray(arr, i * 3).applyMatrix4(c.model);
           p[0] = v.x; p[1] = v.y; p[2] = v.z;
-          // brows, beards and hair over the ears ride on the face's regions and ear tips (card point = its face vertex)
+          // brows and beards ride on the face's regions (card point = its face vertex). Ear tips are left out:
+          // hair lying over an ear would be dragged into a long spike; the tip pokes through the hair instead.
           if (fe && c.geo.length) {
             const g = c.geo[i];
             for (const r of fe.regions) regionEdit(p, r.mask[g], r.frames, r.edit);
-            const side = p[0] >= 0 ? 0 : 1;
-            if (fe.mask && ear && fe.frames[side]) earTip(p, fe.mask[g], fe.frames[side]!, ear.amount, side === 0 ? ear.direction : [-ear.direction[0], ear.direction[1], ear.direction[2]]);
           }
           map.point(p[0], p[1], p[2], [head], [1], p);
           v.set(p[0], p[1], p[2]).applyMatrix4(inv).toArray(arr, i * 3);
