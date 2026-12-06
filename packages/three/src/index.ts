@@ -253,8 +253,6 @@ const CLEAR_REACH = 0.04;
 const CLEAR_GAP = 0.002;
 const CLEAR_MAX = 0.04;
 const CLEAR_PASSES = 3;
-/** resolveCrossings: two points count as one over the other only when their skin anchors are this many rings apart or less. */
-const ANCHOR_RINGS = 4;
 /** At most this much lift for a fitted garment over the ones under it (m). */
 const MAX_LIFT = 0.04;
 /** Fitted garments under another count only this far out from the body (m): a flaring hem lifts nothing. */
@@ -1615,7 +1613,7 @@ export class ThreeActor {
     const covers: { layer: number; verts: Uint32Array }[] = [];
     for (const data of this.rendered)
       if (data.hidesBaseVertices && this.shown.has(data.def.name)) covers.push({ layer: this.depthOrder(data), verts: data.hidesBaseVertices });
-    const geometric = (globalThis as { __noCover?: boolean }).__noCover ? new Map<string, Uint8Array>() : this.garmentCover(level);
+    const geometric = this.layerFit ? this.garmentCover(level) : new Map<string, Uint8Array>();
     for (const data of this.rendered) {
       const { def } = data;
       const mesh = this.meshes.get(def.name);
@@ -1669,6 +1667,13 @@ export class ThreeActor {
     } else if (this.crowd) this.dropCrowd();
   }
 
+  /**
+   * Whether worn layers are fitted to each other (on by default): inner garments lose what outer ones
+   * cover all round, and crossing layers are pulled in or pushed out until they clear (resolveCrossings).
+   * Off only to measure what the fit does (scripts/penetration.mjs NOFIX=1). Takes effect on the next wear.
+   */
+  layerFit = true;
+
   /** Extra push-out per render vertex of a fitted garment (negative: pulled in), so layers clear each other (see resolveCrossings). */
   private readonly clearance = new Map<string, Float32Array>();
   private readonly shells = new WeakMap<MeshData, boolean>();
@@ -1712,7 +1717,7 @@ export class ThreeActor {
     const shape = this.lastShape;
     const had = [...this.clearance.keys()];
     this.clearance.clear();
-    if (!shape || (globalThis as { __noClear?: boolean }).__noClear) return;
+    if (!shape || !this.layerFit) return;
     for (const n of had) {
       const d = this.data.get(n);
       if (d && this.includes(shape, d)) this.writePositions(d, shape);
@@ -1725,23 +1730,6 @@ export class ThreeActor {
     const nb = this.baseNeighbours();
     const P = shape.positions, BN = shape.normals;
     const positionsOf = (d: MeshData) => this.meshes.get(d.def.name)!.geometry.getAttribute("position").array as Float32Array;
-    // Body vertices within ANCHOR_RINGS rings of each other (searched from the first, cached for this call).
-    const near = new Map<number, Set<number>>();
-    const nearOnBody = (a: number, b: number) => {
-      if (a === b) return true;
-      let set = near.get(a);
-      if (!set) {
-        set = new Set([a]);
-        let front = [a];
-        for (let r = 0; r < ANCHOR_RINGS; r++) {
-          const next: number[] = [];
-          for (const v of front) for (let k = nb.start[v]; k < nb.start[v + 1]; k++) if (!set.has(nb.list[k])) (set.add(nb.list[k]), next.push(nb.list[k]));
-          front = next;
-        }
-        near.set(a, set);
-      }
-      return set.has(b);
-    };
     const clearOf = (d: MeshData) => {
       let c = this.clearance.get(d.def.name);
       if (!c) this.clearance.set(d.def.name, (c = new Float32Array(d.map.length)));
@@ -1806,7 +1794,6 @@ export class ThreeActor {
             const hit = gridO.hit;
             const f = gridO.normal(hit);
             if (f[0] * N[u * 3] + f[1] * N[u * 3 + 1] + f[2] * N[u * 3 + 2] < 0.5) continue;
-            if (!(globalThis as { __near?: boolean }).__near ? false : !nearOnBody(au, domO[outer.map[idxO[hit * 3]]])) continue;
             let left = s + CLEAR_GAP;
             if (part.pullable && bind) {
               // Room to go in: down to 1 mm over the skin the vertex hangs from.
@@ -1868,7 +1855,7 @@ export class ThreeActor {
             const { d, idx } = parts[p];
             const local = gridI.hit - (p ? firstTri[p - 1] : 0);
             const ai = d.dominant![d.map[idx[local * 3]]];
-            if (!cover[ai] || ((globalThis as { __near?: boolean }).__near && !nearOnBody(av, ai))) continue;
+            if (!cover[ai]) continue;
             need[v] = Math.max(need[v], s + CLEAR_GAP);
             pushed = true;
           }

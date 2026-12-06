@@ -340,7 +340,7 @@ await page.evaluate(() => {
 const outfits = process.env.OUTFITS ? process.env.OUTFITS.split(",") : await page.evaluate(() => window.__actors.character.catalog.outfits.map((o) => o.id).filter((o) => o !== "nude"));
 const report = [];
 // NOFIX=1: measure without the layer fixes (coverage cut and crossing resolver), for a before/after.
-if (process.env.NOFIX) await page.evaluate(() => (globalThis.__noClear = globalThis.__noCover = true));
+if (process.env.NOFIX) await page.evaluate(() => (window.__actors.character.actor.layerFit = false));
 for (const g of bodies) {
   await page.evaluate(async (gender) => window.__actors.character.set({ body: { gender, ageYears: 30, muscle: 0.5, weight: 0.5 }, details: {} }), BODIES[g]);
   for (const outfit of outfits) {
