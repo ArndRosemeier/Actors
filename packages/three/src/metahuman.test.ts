@@ -47,6 +47,14 @@ describe("MetaHuman face sliders", () => {
     expect(Array.from(f).map((x) => +x.toFixed(6))).toEqual([0.2, 0, 0, 0, 0, 0, 0, -0.4, -0.3, 0, 0, 0]);
   });
 
+  it("left/right sliders move each side by its lateral weight: + on the left, − on the right", () => {
+    const lateral = new Float32Array([1, 0, -1, 0]); // vertex 0 left, 2 right
+    const f = faceDeltas(sliders, data, 4, { "a.lr": 1 }, {}, lateral)!;
+    expect(f[0]).toBeCloseTo(0.1, 6); // left: as "a" at +1
+    expect(f[7]).toBeCloseTo(0.2, 6); // right: as "a" at −1 (its delta there is −0.2)
+    expect(faceDeltas(sliders, data, 4, { "a.lr": 1 })).toBeUndefined(); // no lateral weights: nothing
+  });
+
   it("moves relative to the character's own values, and returns nothing when nothing moves", () => {
     expect(faceDeltas(sliders, data, 4, { a: 0.5 }, { a: 0.5 })).toBeUndefined();
     const f = faceDeltas(sliders, data, 4, { a: 1 }, { a: 0.5 })!;
@@ -81,6 +89,14 @@ describe("MetaHuman face population", () => {
     const sj = Math.sqrt(mean((x) => (x.jaw - mj) ** 2)), sn = Math.sqrt(mean((x) => (x.nose - mn) ** 2));
     expect(cov / (sj * sn)).toBeGreaterThan(0.7);
     expect(Math.max(...faces.flatMap((x) => Object.values(x)).map(Math.abs))).toBeLessThanOrEqual(4);
+  });
+});
+
+describe("MetaHuman face population by names", () => {
+  it("finds each slider's entry by name and gives sliders the population lacks only noise", () => {
+    const pop = { names: ["b", "a"], mean: [1, -1], masculine: [0, 0], residuals: [[0, 0]] };
+    const zero = () => 0.5; // gauss(0.5, 0.5) = sqrt(2 ln 2)·cos(π) ≈ -1.18 per draw: take spread 0
+    expect(populationFace([{ name: "a" }, { name: "b" }, { name: "c" }], pop, 0, zero)).toEqual({ a: -1, b: 1, c: 0 });
   });
 });
 

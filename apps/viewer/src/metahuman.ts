@@ -52,6 +52,8 @@ async function start(baseUrl: string): Promise<void> {
   let remove: (() => void) | undefined;
   let ticket = 0;
   let outfit = params.get("outfit") !== "0";
+  // symmetric by default: the left/right sliders show (and random characters use them) only when this is on
+  let asymmetry = false;
 
   async function show(): Promise<void> {
     const t = ++ticket;
@@ -88,7 +90,7 @@ async function start(baseUrl: string): Promise<void> {
       <p class="note" data-status></p>
       <h2>Character</h2>
       <select data-character>${choices.map((c) => `<option ${c === id ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
-      ${id === CREATE ? `<button data-random style="margin-top:6px">Random character</button>` : ""}
+      ${id === CREATE ? `<div class="mh-row"><button data-random>Random character</button> <button data-save title="Download this character's parameters as JSON">Save</button> <button data-load title="Load a saved character (.json)">Load</button><input type="file" accept=".json,application/json" data-load-file hidden></div>` : ""}
       <h2>Motion</h2>
       <select data-clip><option value="">(rest pose)</option>${clips.map((c) => `<option ${c === clipName ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
       ${wardrobeSection(mh)}
@@ -124,8 +126,45 @@ async function start(baseUrl: string): Promise<void> {
       render();
     };
     let pending = 0;
+    // Save / load: a character is its parameters (mh.spec); create(set, spec) makes it again.
+    panel.querySelector<HTMLButtonElement>("[data-save]")?.addEventListener("click", () => {
+      if (!mh) return;
+      const blob = new Blob([JSON.stringify({ metahuman: 1, ...mh.spec, wear: mh.garments }, null, 1)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "metahuman-character.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    });
+    const loadFile = panel.querySelector<HTMLInputElement>("[data-load-file]");
+    panel.querySelector<HTMLButtonElement>("[data-load]")?.addEventListener("click", () => loadFile?.click());
+    if (loadFile)
+      loadFile.onchange = async () => {
+        const file = loadFile.files?.[0];
+        if (!file) return;
+        try {
+          const { metahuman: _v, wear, ...saved } = JSON.parse(await file.text()) as MetaHumanSpec & { metahuman?: number; wear?: string[] };
+          spec = saved;
+          outfit = saved.outfit !== false;
+          await show();
+          if (wear?.length && runtime) await current?.wear(runtime, wear);
+          render();
+        } catch (e) {
+          status("could not load: " + (e as Error).message);
+        }
+      };
+    panel.querySelectorAll<HTMLButtonElement>("[data-face-group-random]").forEach((b) =>
+      b.addEventListener("click", (e) => {
+        e.preventDefault(); // inside <summary>: don't fold
+        if (!mh) return;
+        const group = b.dataset.faceGroupRandom!;
+        const face = set.randomFace(1, Math.random, mh.body["Masculine/Feminine"] ?? 0, asymmetry ? 0.25 : 0);
+        mh.setFace(Object.fromEntries(set.faceSliders.filter((f) => f.group === group).map((f) => [f.name, face[f.name]])));
+        render();
+      }),
+    );
     panel.querySelector<HTMLButtonElement>("[data-random]")?.addEventListener("click", () => {
-      spec = randomSpec(set);
+      spec = randomSpec(set, asymmetry);
       void show();
     });
     panel.querySelectorAll<HTMLSelectElement>("[data-groom]").forEach((sel) => {
@@ -165,9 +204,16 @@ async function start(baseUrl: string): Promise<void> {
     if (irisColour && irisOn) irisColour.oninput = irisOn.onchange = () => void mh?.setEyes({ colour: irisOn.checked ? irisColour.value : null });
     panel.querySelector<HTMLButtonElement>("[data-face-random]")?.addEventListener("click", () => {
       if (!mh) return;
-      mh.setFace(set.randomFace(1, Math.random, mh.body["Masculine/Feminine"] ?? 0));
+      mh.setFace(set.randomFace(1, Math.random, mh.body["Masculine/Feminine"] ?? 0, asymmetry ? 0.25 : 0));
       render();
     });
+    const asymBox = panel.querySelector<HTMLInputElement>("[data-asymmetry]");
+    if (asymBox)
+      asymBox.onchange = () => {
+        asymmetry = asymBox.checked;
+        if (!asymmetry && mh) mh.setFace(Object.fromEntries(set.faceSliders.filter((f) => f.kind === "asym").map((f) => [f.name, 0])));
+        render();
+      };
     panel.querySelector<HTMLButtonElement>("[data-face-reset]")?.addEventListener("click", () => {
       if (!mh) return;
       mh.setFace(Object.fromEntries(set.faceSliders.map((f) => [f.name, mh.look.face?.[f.name] ?? 0])));
@@ -251,18 +297,21 @@ async function start(baseUrl: string): Promise<void> {
     const open = new Set([...panel.querySelectorAll<HTMLDetailsElement>("details[data-group][open]")].map((d) => d.dataset.group));
     const groups = set.faceGroups
       .map((g) => {
-        const sliders = set.faceSliders.filter((f) => f.group === g.name);
+        const sliders = set.faceSliders.filter((f) => f.group === g.name && (asymmetry || f.kind !== "asym"));
         if (!sliders.length) return "";
-        return `<details data-group="${esc(g.name)}" ${open.has(g.name) ? "open" : ""}><summary>${esc(g.label)}</summary>${sliders
+        return `<details data-group="${esc(g.name)}" ${open.has(g.name) ? "open" : ""}><summary>${esc(g.label)} <button data-face-group-random="${esc(g.name)}" title="A random ${esc(g.label.toLowerCase())} that fits this face's kind" style="float:right;font-size:10px;padding:0 6px">random</button></summary>${sliders
           .map((f) => {
             const v = mh.face[f.name] ?? 0;
-            const label = f.name.slice(f.name.indexOf(".") + 1);
+            const label = f.name.slice(f.name.indexOf(".") + 1).replace(/\.lr$/, " L/R");
             return `<label title="${esc(f.name)} (${f.kind})"><span>${esc(label)}</span><input type="range" min="-3" max="3" step="0.05" value="${v}" data-face="${esc(f.name)}"><span>${v.toFixed(2)}</span></label>`;
           })
           .join("")}</details>`;
       })
       .join("");
-    return `<h2>Face <span style="float:right"><button data-face-random style="font-size:11px;padding:1px 7px">random</button> <button data-face-reset style="font-size:11px;padding:1px 7px">reset</button></span></h2>${groups}`;
+    const asymToggle = set.hasAsymmetry
+      ? `<label class="mh-check" title="Left/right sliders (L/R): + moves the character's left side as the slider does and the right side the other way. Off: the face stays symmetric (they go to 0)."><input type="checkbox" data-asymmetry ${asymmetry ? "checked" : ""}> Asymmetry</label>`
+      : "";
+    return `${asymToggle}<h2>Face <span style="float:right"><button data-face-random style="font-size:11px;padding:1px 7px">random</button> <button data-face-reset style="font-size:11px;padding:1px 7px">reset</button></span></h2>${groups}`;
   }
 
   render();
@@ -275,7 +324,7 @@ function hairColour(mh: MetaHuman): Pick<MetaHumanHair, "melanin" | "redness" | 
 }
 
 /** A random character: face, a few body proportions, skin, hair from the library and its colour, eyes. */
-function randomSpec(set: MetaHumanSet): MetaHumanSpec {
+function randomSpec(set: MetaHumanSet, asym = false): MetaHumanSpec {
   const r = Math.random;
   const pick = <T>(a: T[]): T | undefined => a[Math.floor(r() * a.length)];
   const masc = r() * 3.2 - 1.6; // Masculine/Feminine: negative = masculine
@@ -305,5 +354,5 @@ function randomSpec(set: MetaHumanSet): MetaHumanSpec {
     if (m) hair.mustache = { groom: m, ...colour };
   }
   const recolour = r() < 0.4 ? pick(["#4a77a8", "#6c8a4e", "#7b8b93", "#8a6d3b", "#3f6f86"]) : null;
-  return { face: set.randomFace(1, r, masc), body, hair, eyes: { iris: pick(set.eyeLibrary)?.id, colour: recolour ?? null }, skin };
+  return { face: set.randomFace(1, r, masc, asym ? 0.25 : 0), body, hair, eyes: { iris: pick(set.eyeLibrary)?.id, colour: recolour ?? null }, skin };
 }
