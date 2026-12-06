@@ -34,6 +34,13 @@ export interface ShellOptions {
    * bound to) over the skin itself, found from the nearest skin vertex (default: over the helper surface).
    */
   toSkin?: boolean;
+  /**
+   * How many rings of body vertices a garment's height spreads over for the layers above it (default 1): more lifts
+   * outer layers clear of an inner one that stands off the body (pleated trousers under a coat).
+   */
+  reachRings?: number;
+  /** Also pull points of inner garments that stand out past a layer over them back under it (default off). */
+  capInner?: boolean;
 }
 
 /** Default space between garment layers. */
@@ -289,6 +296,7 @@ function closestOnTriangle(P: Float32Array, a: number, b: number, c: number, px:
 export function bindShells(inputs: ShellInput[], body: BodySurface, under: ShellUnder[] = [], options: ShellOptions = {}): ShellGarment[] {
   const layerGap = options.layerGap ?? LAYER_GAP, maxLift = options.maxLift ?? 0.02;
   const seed = options.toSkin ? body.seed : null;
+  const reachRings = options.reachRings ?? 1;
   const { positions: BP, normals: BN, vertexCount, triangles: T, vertexTris, neighbours } = body;
   const sorted = [...inputs].sort((a, b) => a.order - b.order);
   const unders = [...under].sort((a, b) => a.order - b.order);
@@ -296,6 +304,7 @@ export function bindShells(inputs: ShellInput[], body: BodySurface, under: Shell
   // Per base vertex: how high the garments bound so far reach over it (-1: none).
   const top = new Float32Array(vertexCount).fill(-1);
   const out: ShellGarment[] = [];
+  const inputOf: ShellInput[] = [];
   const stampV = new Int32Array(vertexCount).fill(-1), stampT = new Int32Array(T.length / 3).fill(-1);
   const bary = new Float64Array(3), best = new Float64Array(3);
   const ring: number[] = [];
@@ -397,16 +406,88 @@ export function bindShells(inputs: ShellInput[], body: BodySurface, under: Shell
         if (held && hh < 0.05) for (let k = 0; k < 3; k++) if (weights[v * 3 + k] > 0.2) reach[refs[v * 3 + k]] = Math.max(reach[refs[v * 3 + k]], hh);
       }
       out.push({ name: g.name, refs, weights, offsets, joints: g.joints, skinWeights: g.skinWeights, positions: g.positions, rest: g.rest, hold: g.hold ?? null });
+      inputOf.push(g);
     }
     // Spread a ring over the body: a layer over this one may sit on the next triangle.
-    const next = Float32Array.from(reach);
-    for (let v = 0; v < vertexCount; v++) {
-      if (reach[v] < 0) continue;
-      for (let k = neighbours.start[v]; k < neighbours.start[v + 1]; k++) if (reach[v] > next[neighbours.list[k]]) next[neighbours.list[k]] = reach[v];
+    let cur = reach;
+    for (let r = 0; r < reachRings; r++) {
+      const next = Float32Array.from(cur);
+      for (let v = 0; v < vertexCount; v++) {
+        if (cur[v] < 0) continue;
+        for (let k = neighbours.start[v]; k < neighbours.start[v + 1]; k++) if (cur[v] > next[neighbours.list[k]]) next[neighbours.list[k]] = cur[v];
+      }
+      cur = next;
     }
-    for (let v = 0; v < vertexCount; v++) if (next[v] > top[v]) top[v] = next[v];
+    for (let v = 0; v < vertexCount; v++) if (cur[v] > top[v]) top[v] = cur[v];
   }
+  if (options.capInner) capInner(out, inputOf, body, layerGap);
   return out;
+}
+
+/**
+ * The other half of the layer order: from the outermost layer in, a held point of an inner garment that stands out
+ * past a layer over it (a waistband, a buckle, a pleat further out than lifting could clear) is pulled in under it.
+ * Only where the outer layer covers that body spot all round (its anchors there and on every neighbour).
+ */
+function capInner(out: ShellGarment[], inputs: ShellInput[], body: BodySurface, layerGap: number): void {
+  const { normals: BN, vertexCount, neighbours } = body;
+  // Per base vertex: the lowest height of the layers done so far over it (Infinity: none).
+  const low = new Float32Array(vertexCount).fill(Infinity);
+  const heightOf = (s: ShellGarment, v: number, n: Float64Array) => {
+    let nx = 0, ny = 0, nz = 0;
+    for (let k = 0; k < 3; k++) {
+      const r = s.refs[v * 3 + k], w = s.weights[v * 3 + k];
+      (nx += w * BN[r * 3]), (ny += w * BN[r * 3 + 1]), (nz += w * BN[r * 3 + 2]);
+    }
+    const l = Math.hypot(nx, ny, nz) || 1;
+    (n[0] = nx / l), (n[1] = ny / l), (n[2] = nz / l);
+    return s.offsets[v * 3] * n[0] + s.offsets[v * 3 + 1] * n[1] + s.offsets[v * 3 + 2] * n[2];
+  };
+  const n = new Float64Array(3);
+  let j = out.length - 1;
+  while (j >= 0) {
+    const order = inputs[j].order;
+    let first = j;
+    while (first > 0 && inputs[first - 1].order === order) first--;
+    // Covered all round: the vertex and all its neighbours lie under the layers above.
+    const cap = Float32Array.from(low);
+    for (let v = 0; v < vertexCount; v++) {
+      if (low[v] === Infinity) continue;
+      for (let k = neighbours.start[v]; k < neighbours.start[v + 1]; k++) {
+        const o = low[neighbours.list[k]];
+        if (o === Infinity) {
+          cap[v] = Infinity;
+          break;
+        }
+        if (o < cap[v]) cap[v] = o;
+      }
+    }
+    for (let g = first; g <= j; g++) {
+      const s = out[g], input = inputs[g];
+      const count = s.offsets.length / 3;
+      for (let v = 0; v < count; v++) {
+        if (input.weld && input.weld[v] !== v) continue;
+        const h = heightOf(s, v, n);
+        // This layer's own heights, for the layers under it (held parts near the body only).
+        const held = (!s.hold || s.hold[v] > 0.5) && !(input.tucked && input.tucked[v]) && h > -0.05 && h < 0.08;
+        let c = Infinity;
+        for (let k = 0; k < 3; k++) if (s.weights[v * 3 + k] > 0.05) c = Math.min(c, cap[s.refs[v * 3 + k]]);
+        let hn = h;
+        if (held && c !== Infinity && h > c - layerGap) {
+          hn = Math.max(GAP, c - layerGap);
+          for (let e = 0; e < 3; e++) s.offsets[v * 3 + e] += n[e] * (hn - h);
+        }
+        if (held) for (let k = 0; k < 3; k++) if (s.weights[v * 3 + k] > 0.2) low[s.refs[v * 3 + k]] = Math.min(low[s.refs[v * 3 + k]], hn);
+      }
+      // Welded copies follow their source.
+      if (input.weld)
+        for (let v = 0; v < count; v++) {
+          const w = input.weld[v];
+          if (w !== v) for (let e = 0; e < 3; e++) s.offsets[v * 3 + e] = s.offsets[w * 3 + e];
+        }
+    }
+    j = first - 1;
+  }
 }
 
 /**
@@ -623,14 +704,22 @@ export function legHold(
   refs: ArrayLike<number>,
   leg: Float32Array,
   neighbours: { start: Uint32Array; list: Uint32Array },
+  /** Leg share where holding starts to let go, and where it is gone; rings the leg share is spread over. */
+  from = 0.02,
+  to = 0.25,
+  spread = 1,
 ): Float32Array {
-  const share = Float32Array.from(leg);
-  for (let v = 0; v < leg.length; v++) for (let k = neighbours.start[v]; k < neighbours.start[v + 1]; k++) share[v] = Math.max(share[v], leg[neighbours.list[k]]);
+  let share = leg;
+  for (let r = 0; r < spread; r++) {
+    const next = Float32Array.from(share);
+    for (let v = 0; v < leg.length; v++) for (let k = neighbours.start[v]; k < neighbours.start[v + 1]; k++) next[v] = Math.max(next[v], share[neighbours.list[k]]);
+    share = next;
+  }
   const hold = new Float32Array(map.length);
   for (let i = 0; i < hold.length; i++) {
     let l = 0;
     for (let k = 0; k < 3; k++) l = Math.max(l, share[refs[map[i] * 3 + k]]);
-    const t = Math.min(1, Math.max(0, (l - 0.02) / 0.23));
+    const t = Math.min(1, Math.max(0, (l - from) / (to - from)));
     hold[i] = 1 - t * t * (3 - 2 * t);
   }
   return hold;

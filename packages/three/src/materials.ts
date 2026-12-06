@@ -452,8 +452,18 @@ export function createClothMaterial(
   });
   const uniforms: ClothTintUniforms = { uTint: { value: new THREE.Color(1, 1, 1) }, uTintMix: { value: 0 }, uTintMeanLum: { value: Math.max(0.01, meanLum) }, uTintPattern: { value: 1 } };
   mat.userData.tint = uniforms;
+  const depth = { uLayerDepth: { value: 0 } };
+  mat.userData.layerDepth = depth.uLayerDepth;
   mat.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, uniforms);
+    Object.assign(shader.uniforms, uniforms, depth);
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nuniform float uLayerDepth;")
+      .replace("#include <project_vertex>", `#include <project_vertex>
+// Layer depth (setClothLayerDepth): tested as if this many metres nearer the camera, drawn where it is.
+if ( uLayerDepth > 0.0 ) {
+  vec4 clothNear = projectionMatrix * vec4( mvPosition.xyz - normalize( mvPosition.xyz ) * uLayerDepth, 1.0 );
+  gl_Position.z = clothNear.z / clothNear.w * gl_Position.w;
+}`);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\nuniform vec3 uTint;\nuniform float uTintMix;\nuniform float uTintMeanLum;\nuniform float uTintPattern;\n// A pixel's brightness over the texture's mean, with a soft knee above 1: bright patches of a dark,\n// high-contrast texture stay lighter than the tint instead of turning white (gain below 1.5).\nfloat tintGain( float g ) { return g > 1.0 ? 1.0 + 0.5 * ( g - 1.0 ) / ( g - 0.5 ) : g; }")
       .replace(
@@ -472,6 +482,24 @@ diffuseColor.rgb = mix( diffuseColor.rgb, uTint * clothGain, uTintMix );`,
   mat.customProgramCacheKey = () => "actors-cloth";
   if (fabric === "screen") useScreenMaterial(mat, color, screenTextures);
   return useDualQuaternionSkinning(mat);
+}
+
+/**
+ * Makes a cloth material (createClothMaterial) win the depth test against what lies up to `metres` in front of it,
+ * without moving it on screen: an outer garment then hides an inner one that comes through it by less than that.
+ */
+export function setClothLayerDepth(material: THREE.Material, metres: number): void {
+  const u = material.userData.layerDepth as { value: number } | undefined;
+  if (u) u.value = metres;
+}
+
+/**
+ * Per garment, its layer depth for setClothLayerDepth: `step` metres per distinct depth order below it among
+ * `orders` (the worn garments'), the innermost one step out from the skin, at most `max`.
+ */
+export function clothLayerDepths(orders: number[], step = 0.004, max = 0.024): number[] {
+  const distinct = [...new Set(orders)].sort((a, b) => a - b);
+  return orders.map((o) => Math.min(max, (distinct.indexOf(o) + 1) * step));
 }
 
 export function createLashMaterial(color: THREE.Color): THREE.MeshLambertMaterial {

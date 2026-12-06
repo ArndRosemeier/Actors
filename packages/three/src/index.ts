@@ -32,7 +32,9 @@ import {
   type EyeUniforms,
   IRIS_PRESETS,
   type SkinUniforms,
+  clothLayerDepths,
   createClothMaterial,
+  setClothLayerDepth,
   createDepthMaterial,
   createEyeMaterial,
   createLashMaterial,
@@ -1750,6 +1752,7 @@ export class ThreeActor {
   /** Puts the rest positions back into the shell garments' geometry (before anything reads them as rest). */
   private restoreShells(): void {
     for (const s of this.shellBound ?? []) if (s.hold) this.setClothHeld(s.name, null);
+    for (const mesh of this.meshes.values()) setClothLayerDepth(mesh.material as THREE.Material, 0);
     for (const [name, rest] of this.shellRest) {
       const pos = this.meshes.get(name)?.geometry.getAttribute("position") as THREE.BufferAttribute | undefined;
       if (!pos || pos.array.length !== rest.length) continue;
@@ -1804,6 +1807,10 @@ export class ThreeActor {
       this.shellBound = bindShells(inputs, bodySurface(this.shellBody, shape.normals, this.runtime.manifest.vertexCount, tris, this.baseNeighbours()), under, this.shellOptions);
       // Loose garments: the parts held to the body are neither swung nor pushed by the leg colliders.
       for (const s of this.shellBound) if (s.hold) this.setClothHeld(s.name, s.hold);
+      // Outer layers win the depth test over inner ones by a few millimetres per layer.
+      const cloth = this.rendered.filter((d) => d.def.role === "garment" && this.shown.has(d.def.name) && this.meshes.has(d.def.name));
+      const depths = clothLayerDepths(cloth.map((d) => this.depthOrder(d)));
+      cloth.forEach((d, i) => setClothLayerDepth(this.meshes.get(d.def.name)!.material as THREE.Material, this.lods[this.level].merge ? 0 : depths[i]));
       this.shellCache = {};
     }
     if (!this.shellBound.length) return;

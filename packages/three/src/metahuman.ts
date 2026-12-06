@@ -11,8 +11,9 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { type ActorRuntime, type Clip, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, computeNormals, createPose, fitProxy, proxySkin, quatFromTo } from "@actors/core";
-import { createClothMaterial } from "./materials";
+import { clothLayerDepths, createClothMaterial, setClothLayerDepth } from "./materials";
 import { MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders";
+import { RayTargets, TriangleGrid, coveredVertices } from "./coverage";
 import { type ShellCache, type ShellGarment, type ShellInput, type ShellUnder, type VertexAffine, bindShells, bodySurface, boneDualQuats, boundAffine, dqsAffine, jointAffines, lbsAffine, legHold, legShare, poseShells, seamWeld, vertexNeighbours } from "./shells";
 import { garmentLayer } from "./layers";
 
@@ -787,6 +788,9 @@ export class MetaHuman {
   private wearing?: { runtime: ActorRuntime; map: MakeHumanMap };
   private shellsOn = true;
   private shellToSkin = true;
+  private shellReach = 3;
+  private shellCap = true;
+  private shellHold: [number, number, number] = [0.25, 0.6, 0];
   /** Worn garments as shells over the posed body (null: bind again before the next pose). */
   private shellBound: ShellGarment[] | null = null;
   private shellCache: ShellCache = {};
@@ -1363,6 +1367,11 @@ export class MetaHuman {
       if (held) ((held.array as Float32Array).fill(0), (held.needsUpdate = true));
     }
     for (const name of [...this.shellRest.keys()]) if (!this.worn.has(name)) this.shellRest.delete(name);
+    // Every triangle again and no layer depth (the shells' cover cut and depths are made when they bind).
+    for (const { data, mesh } of this.worn.values()) {
+      if (mesh.geometry.index?.array !== data.indices) mesh.geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
+      setClothLayerDepth(mesh.material as THREE.Material, 0);
+    }
     this.shellBound = null;
   }
 
@@ -1405,7 +1414,7 @@ export class MetaHuman {
       let hold: Float32Array | null = null;
       if (mesh.geometry.getAttribute("clothHeld")) {
         leg ??= legShare(map.skinJoints, map.skinWeights, map.count, map.joints);
-        hold = legHold(data.map, binding.refs, leg, topo.neighbours);
+        hold = legHold(data.map, binding.refs, leg, topo.neighbours, ...this.shellHold);
       }
       const n = rest.length / 3;
       inputs.push({
@@ -1426,14 +1435,60 @@ export class MetaHuman {
     // Normals as the pack's own (core computeNormals over every base mesh, so the helper geometry has them too).
     const normals = computeNormals(base, map.count, runtime.meshes.filter((m) => m.def.source.kind === "base" && !m.stencil));
     // Without the pack's rest-pose layer fit, garments start further inside each other here: lift further, space wider.
-    const bound = bindShells(inputs, bodySurface(base, normals, map.count, topo.triangles, topo.neighbours), under, { layerGap: 0.004, maxLift: 0.06, toSkin: this.shellToSkin });
+    const bound = bindShells(inputs, bodySurface(base, normals, map.count, topo.triangles, topo.neighbours), under, { layerGap: 0.004, maxLift: 0.06, toSkin: this.shellToSkin, reachRings: this.shellReach, capInner: this.shellCap });
     // Loose garments: the parts held to the body are neither swung nor pushed by the leg colliders.
     for (const s of bound) {
       const held = s.hold && (this.worn.get(s.name)!.mesh.geometry.getAttribute("clothHeld") as THREE.BufferAttribute);
       if (held) ((held.array as Float32Array).set(s.hold!), (held.needsUpdate = true));
     }
     this.shellCache = {};
+    this.cutCovered(bound, base, map);
     return bound;
+  }
+
+  /**
+   * Inner garments lose the triangles an opaque outer garment covers all round (as ThreeActor's layer fit): what is
+   * not drawn cannot show through, even where a coarse outer triangle bends below a finer inner one. Found on the
+   * shells at rest (each garment at its bound height), so it holds in every pose.
+   */
+  private cutCovered(bound: ShellGarment[], base: Float32Array, map: MakeHumanMap): void {
+    // The shells at rest: posed with nothing moved (positions then hold the lifted rest shape until the next pose).
+    const still: VertexAffine = (_j, _w, _at, out) => out.set([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+    poseShells(bound, still, base, map.skinJoints, map.skinWeights, map.count, {}, () => still);
+    const rank = new Map<number, number>();
+    const layers: { name: string; data: MeshData; positions: ArrayLike<number>; order: number }[] = [];
+    for (const [name, { data, mesh }] of this.worn) {
+      const layer = garmentLayer(data.def);
+      const r = rank.get(layer) ?? 0;
+      rank.set(layer, r + 1);
+      layers.push({ name, data, positions: mesh.geometry.getAttribute("position").array, order: layer + r * 0.25 });
+    }
+    const seeThrough = (d: MeshData) => !!d.def.tags?.some((t) => t === "sheer" || t === "cutouts" || t === "fabric:lace" || t === "solid");
+    const grids = new Map<string, TriangleGrid>();
+    const gridOf = (l: (typeof layers)[number]) => {
+      let g = grids.get(l.name);
+      if (!g) grids.set(l.name, (g = new TriangleGrid([{ positions: l.positions, indices: l.data.indices }])));
+      return g;
+    };
+    // Outer layers win the depth test over inner ones by a few millimetres per layer (what the cut leaves at its edges).
+    const depths = clothLayerDepths(layers.map((l) => l.order));
+    layers.forEach((l, i) => setClothLayerDepth(this.worn.get(l.name)!.mesh.material as THREE.Material, depths[i]));
+    for (const l of layers) {
+      const mesh = this.worn.get(l.name)!.mesh;
+      const over = layers.filter((o) => o.order > l.order && !seeThrough(o.data));
+      let indices: Uint32Array = l.data.indices;
+      if (over.length && !l.data.def.tags?.includes("solid")) {
+        const covered = coveredVertices(l.positions, l.data.indices, l.data.map.length, new RayTargets(over.map(gridOf)), seamWeld(Uint32Array.from({ length: l.data.map.length }, (_, i) => i), l.positions));
+        const out = new Uint32Array(indices.length);
+        let n = 0;
+        for (let t = 0; t < indices.length; t += 3) {
+          if (covered[indices[t]] && covered[indices[t + 1]] && covered[indices[t + 2]]) continue;
+          (out[n++] = indices[t]), (out[n++] = indices[t + 1]), (out[n++] = indices[t + 2]);
+        }
+        if (n < indices.length) indices = out.slice(0, n);
+      }
+      if (mesh.geometry.index?.array !== indices) mesh.geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    }
   }
 
   /** Each frame: the worn garments over the posed body (see garmentShells). */
