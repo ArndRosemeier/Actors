@@ -102,7 +102,14 @@ await page.evaluate(() => {
         const up = [0, 1, 0].map((x, k) => x - axis[k] * axis[1]);
         const sm = (e0, e1, x) => { const u = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return u * u * (3 - 2 * u); };
         const f = sm(0.3, 0.8, 1 - Math.abs(axis[1]));
-        let m = side.map((x, k) => x * (1 - f) + up[k] * f);
+        const rad = d.map((x) => x / Math.max(dist, 1e-5));
+        rad[1] = Math.max(rad[1], 0);
+        const ra = rad[0] * axis[0] + rad[1] * axis[1] + rad[2] * axis[2];
+        for (let k = 0; k < 3; k++) rad[k] -= axis[k] * ra;
+        const rl = Math.hypot(...rad);
+        const g = rl > 1e-4 ? sm(0.4, 0.8, rl) * (1 - sm(0.6, 0.95, rad[1] / rl)) : 0;
+        const lap = up.map((x, k) => x * (1 - g) + (rl > 1e-4 ? rad[k] / rl : 0) * g);
+        let m = side.map((x, k) => x * (1 - f) + lap[k] * f);
         const ml = Math.hypot(...m);
         if (ml < 1e-3) continue;
         m = m.map((x) => x / ml);

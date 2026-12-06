@@ -1436,8 +1436,12 @@ export class ThreeActor {
         uCapA.value[i].w = 0;
         return;
       }
-      // Thigh capsules start below the hip joint so the waist and hips keep their shape.
-      if (bone.startsWith("thigh")) a.lerp(b, 0.3);
+      // Thigh capsules start below the hip joint so the waist and hips keep their shape. A thigh raised
+      // level (seated, crouching) starts nearer the hip: its top then sticks out sideways from under the hips.
+      if (bone.startsWith("thigh")) {
+        const level = 1 - Math.abs(b.y - a.y) / Math.max(a.distanceTo(b), 1e-5);
+        a.lerp(b, 0.3 - 0.25 * THREE.MathUtils.smoothstep(level, 0.3, 0.8));
+      }
       uCapA.value[i].set(a.x, a.y, a.z, r);
       uCapB.value[i].copy(b);
     });
