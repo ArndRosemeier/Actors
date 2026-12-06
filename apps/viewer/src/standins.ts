@@ -54,11 +54,12 @@ function sword(gripLength: number, thickness: number, bladeLength: number, blade
   return g;
 }
 
+/** Wrist tilts (HoldOptions.tilt) measured with scripts/grip-style.mjs on the Mixamo clips of each style. */
 export const STAND_INS: Record<string, () => StandIn> = {
   /** Arming sword: 10 cm grip, 3.2 cm thick, 75 cm blade. */
-  sword: () => ({ object: sword(0.1, 0.032, 0.75, 0.045, 0.2), mark: mark(0, 0.032), options: {} }),
+  sword: () => ({ object: sword(0.1, 0.032, 0.75, 0.045, 0.2), mark: mark(0, 0.032), options: { tilt: 20 } }),
   /** Dagger: 9.5 cm grip, 2.8 cm thick, 25 cm blade. */
-  dagger: () => ({ object: sword(0.095, 0.028, 0.25, 0.035, 0.09), mark: mark(0, 0.028), options: {} }),
+  dagger: () => ({ object: sword(0.095, 0.028, 0.25, 0.035, 0.09), mark: mark(0, 0.028), options: { tilt: 20 } }),
   /** Great sword: 24 cm grip, the right hand at the guard and the left at the pommel. */
   greatsword: () => {
     const g = new THREE.Group();
@@ -66,7 +67,7 @@ export const STAND_INS: Record<string, () => StandIn> = {
     g.add(part(new THREE.BoxGeometry(0.03, 0.025, 0.3), steel, 0.072));
     g.add(part(new THREE.SphereGeometry(0.03, 12, 8), steel, -0.22));
     g.add(blade(1.15, 0.055, 0.007, 0.085));
-    return { object: g, mark: mark(0, 0.034), options: { second: mark(-0.11, 0.034) } };
+    return { object: g, mark: mark(0, 0.034), options: { second: mark(-0.11, 0.034), tilt: 20 } };
   },
   /** Axe: 60 cm haft, 3.4 cm thick, a head at the top. */
   axe: () => {
@@ -74,17 +75,17 @@ export const STAND_INS: Record<string, () => StandIn> = {
     g.add(handle(0.62, 0.034, -0.1, wood));
     const head = part(new THREE.BoxGeometry(0.012, 0.12, 0.16), steel, 0.45, 0.07);
     g.add(head);
-    return { object: g, mark: mark(0, 0.034), options: {} };
+    return { object: g, mark: mark(0, 0.034), options: { tilt: 25 } };
   },
   /** Quarterstaff: 1.8 m, 3.2 cm thick; the hands 45 cm apart. */
   staff: () => {
     const g = new THREE.Group();
     g.add(handle(1.8, 0.032, -0.95, wood));
     g.add(part(new THREE.SphereGeometry(0.035, 12, 8), brass, 0.87));
-    return { object: g, mark: mark(0, 0.032), options: { second: mark(-0.45, 0.032) } };
+    return { object: g, mark: mark(0, 0.032), options: { second: mark(-0.45, 0.032), tilt: 20 } };
   },
   /** The dagger in the left hand (dual wield). */
-  daggerl: () => ({ ...STAND_INS.dagger(), options: { hand: "l" } }),
+  daggerl: () => ({ ...STAND_INS.dagger(), options: { hand: "l", tilt: 20 } }),
   /** The staff in one hand (the magic pack's clips carry it one-handed). */
   staff1: () => ({ ...STAND_INS.staff(), options: {} }),
   /** Round shield, 60 cm, held in the left hand by a grip across its centre; +Z (the face) outward. */
@@ -103,3 +104,17 @@ export const STAND_INS: Record<string, () => StandIn> = {
     return { object: g, mark: mark(0, 0.03), options: { hand: "l" } };
   },
 };
+
+/** An arrow for a bow's string: 75 cm, its nock at the origin and the head along +Y. */
+export function arrow(): THREE.Object3D {
+  const g = new THREE.Group();
+  g.add(part(new THREE.CylinderGeometry(0.004, 0.004, 0.72, 6), wood, 0.36));
+  g.add(part(new THREE.ConeGeometry(0.009, 0.05, 8), steel, 0.745));
+  for (let i = 0; i < 3; i++) {
+    const fletch = part(new THREE.BoxGeometry(0.001, 0.1, 0.014), leather, 0.08);
+    fletch.rotation.y = (i * Math.PI * 2) / 3;
+    fletch.position.set(Math.sin(fletch.rotation.y) * 0.008, 0.08, Math.cos(fletch.rotation.y) * 0.008);
+    g.add(fletch);
+  }
+  return g;
+}

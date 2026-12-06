@@ -3,12 +3,12 @@
 // content from the PrivateAssets repo (metahuman/), never in this repo's git history. The Pages build unpacks them
 // into metahuman/ next to this page (apps/viewer/metahuman-data.txt); locally, open this page with
 // ?base=<url of a served PrivateAssets metahuman/ folder> (e.g. `npx http-server <PrivateAssets>/metahuman --cors -p 8090`).
-import { STAND_INS } from "./standins";
+import { STAND_INS, arrow } from "./standins";
 import { ActorRuntime, ClipLibraryClips } from "@actors/core";
 import { CharacterStage } from "@actors/generator";
 import { type PartsConfig, RACES, RACE_IDS, type RaceId, type RaceSettings, buildParts, metaHumanRace, randomMetaHumanRaceLook } from "@actors/human";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { METAHUMAN_PUPILS, MetaHuman, MetaHumanSet, readGripMarks, type MetaHumanHair, type MetaHumanHairKind, type MetaHumanPupil, type MetaHumanSpec, SKIN_PATTERNS, type SkinPatternId, hairFromColour } from "@actors/three";
+import { type HoldOptions, METAHUMAN_PUPILS, MetaHuman, MetaHumanSet, readGripMarks, type MetaHumanHair, type MetaHumanHairKind, type MetaHumanPupil, type MetaHumanSpec, SKIN_PATTERNS, type SkinPatternId, hairFromColour } from "@actors/three";
 
 const params = new URLSearchParams(location.search);
 // ?base= wins; otherwise the files the Pages build unpacks next to this page (metahuman/), if any.
@@ -95,15 +95,35 @@ async function start(baseUrl: string): Promise<void> {
     mh.setOutfit(outfit);
     remove = stage.add({ object: mh.object, update: (dt) => mh.update(dt) });
     // ?weapon=sword (or several: sword,shield) puts stand-in weapons in the hands (see standins.ts).
-    // A .glb URL loads a real weapon model with its grip marks (glTF nodes "grip", "grip2"); ",l" after it holds it left.
-    for (const entry of (params.get("weapon") ?? "").split(",").filter(Boolean)) {
+    // A .glb URL loads a real weapon model with its grip marks (glTF nodes "grip", "grip2", "strap", bows'
+    // "tip", "tip2", "nock" and "string"). Options per weapon after "@": l or r (hand), t<deg> (wrist tilt),
+    // u<deg> (turn about the handle), rev (reverse grip): sword@t20,shield.glb@l. &tilt=, &turn= and
+    // &reverse=1 apply to every weapon, &hand= to the models.
+    const how: HoldOptions = {};
+    for (const k of ["tilt", "turn"] as const) if (params.has(k)) how[k] = +params.get(k)!;
+    if (params.get("reverse") === "1") how.reverse = true;
+    for (const item of (params.get("weapon") ?? "").split(",").filter(Boolean)) {
+      const [entry, ...opts] = item.split("@");
+      const own: HoldOptions = { ...how };
+      for (const o of opts) {
+        if (o === "l" || o === "r") own.hand = o;
+        else if (o === "rev") own.reverse = true;
+        else if (o[0] === "t") own.tilt = +o.slice(1);
+        else if (o[0] === "u") own.turn = +o.slice(1);
+      }
       if (STAND_INS[entry]) {
         const w = STAND_INS[entry]();
-        mh.hold(w.object, w.mark, w.options);
+        mh.hold(w.object, w.mark, { ...w.options, ...own });
       } else if (/\.glb$/i.test(entry)) {
         const gltf = await new GLTFLoader().loadAsync(entry);
         const marks = readGripMarks(gltf.scene);
-        if (marks.grip) mh.hold(gltf.scene, marks.grip, { second: marks.grip2, hand: params.get("hand") === "l" ? "l" : "r" });
+        if (marks.grip) {
+          // A bow (string, tips and nock marked) goes in the left hand; the right hand draws its string.
+          const f = marks.frames;
+          const bow = f.tip && f.tip2 && f.nock ? { string: gltf.scene.getObjectByName("string") ?? undefined, tip: f.tip, tip2: f.tip2, nock: f.nock, arrow: arrow() } : undefined;
+          const hand = own.hand ?? (params.get("hand") === "l" || (bow && params.get("hand") !== "r") ? "l" : "r");
+          mh.hold(gltf.scene, marks.grip, { second: marks.grip2, strap: f.strap, bow, ...own, hand });
+        }
       }
     }
     await play();
