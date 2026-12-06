@@ -7,11 +7,12 @@
 // Usage: node scripts/penetration.mjs [url] [out.json]   (dev server must be running)
 //   OUTFITS=knight,casual  POSES=idle:0,walk:0.3  BODIES=f,m
 import { chromium } from "playwright-core";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 
 const [url = "http://localhost:5173/", out = "screenshots/penetration.json"] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM_PATH ?? "/opt/pw-browsers/chromium",
+  // Elsewhere: CHROMIUM_PATH (CI passes the runner's Chrome), else Playwright's own download.
+  executablePath: process.env.CHROMIUM_PATH ?? (existsSync("/opt/pw-browsers/chromium") ? "/opt/pw-browsers/chromium" : undefined),
   args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
 });
 const page = await browser.newPage({ viewport: { width: 600, height: 600 } });
