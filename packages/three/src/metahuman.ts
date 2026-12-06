@@ -675,11 +675,22 @@ function hairMaterial(src: THREE.MeshStandardMaterial, hair: MetaHumanHair | und
   const eu = mel * (1 - h.redness), ph = mel * h.redness;
   const absorb = [eu * 0.506 + ph * 0.343, eu * 0.841 + ph * 0.733, eu * 1.653 + ph * 1.924];
   // Linear albedo after the light's way through the fibre (in and out, plus some scattering between
-  // fibres: ~2.5 fibre widths), desaturated 40% for the white specular a card can't show: melanin 0.9
-  // reads dark brown, 0.5 mid brown, 0.2 ash blonde.
+  // fibres: ~2.5 fibre widths). Light hair is translucent, so light crosses several fibres before it
+  // leaves (the fibre's colour cubed) and keeps its colour; dark hair is lit at its surface, desaturated
+  // 40% for the white specular a card can't show. Melanin 0.9 reads dark brown, 0.5 mid brown, 0.1 platinum.
   const fibre = absorb.map((a) => Math.exp(-a * 2.5));
-  const luma = 0.2126 * fibre[0] + 0.7152 * fibre[1] + 0.0722 * fibre[2];
-  const colour = new THREE.Color(...fibre.map((c) => c * 0.6 + luma * 0.4) as [number, number, number]);
+  const lumaOf = (c: number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const w = lumaOf(fibre);
+  const lit = fibre.map((c) => (1 - w) * c + w * c ** 3);
+  const luma = lumaOf(lit);
+  // Soft knee d / (1 + 0.8d) so pale hair stays below paper white; floor 0.03: even jet-black hair keeps
+  // some albedo (and greys among it must not stand out as white on void).
+  const colour = new THREE.Color(
+    ...(lit.map((c) => {
+      const d = c + (luma - c) * 0.4 * (1 - w);
+      return Math.max(0.03, d / (1 + 0.8 * d));
+    }) as [number, number, number]),
+  );
   const mat = new THREE.MeshStandardMaterial({
     name: src.name,
     color: colour,
@@ -704,7 +715,7 @@ function hairMaterial(src: THREE.MeshStandardMaterial, hair: MetaHumanHair | und
           `vec4 hairTex = texture2D( map, vMapUv );
            float seed = hairTex.r;
            vec3 strand = diffuseColor.rgb * mix( 0.7, 1.35, seed ) * mix( 0.75, 1.0, hairTex.g );
-           strand = mix( strand, vec3( 0.75 ), step( seed, hairWhite * 0.85 ) );
+           strand = mix( strand, vec3( 0.32 ) * mix( 0.8, 1.15, seed ), step( seed, hairWhite * 0.85 ) );
            diffuseColor = vec4( strand, diffuseColor.a * hairTex.a );`,
         );
     };
