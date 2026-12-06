@@ -6,3 +6,4 @@
 .mh-panel code { background: #272a31; padding: 1px 5px; border-radius: 4px; }
 .mh-panel details { margin: 2px 0; }
 .mh-panel details summary { cursor: pointer; font-size: 12px; padding: 2px 0; }
+.mh-panel .mh-row { display: flex; gap: 6px; margin-top: 6px; }

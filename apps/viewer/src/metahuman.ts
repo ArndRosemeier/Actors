@@ -88,7 +88,7 @@ async function start(baseUrl: string): Promise<void> {
       <p class="note" data-status></p>
       <h2>Character</h2>
       <select data-character>${choices.map((c) => `<option ${c === id ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
-      ${id === CREATE ? `<button data-random style="margin-top:6px">Random character</button>` : ""}
+      ${id === CREATE ? `<div class="mh-row"><button data-random>Random character</button> <button data-save title="Download this character's parameters as JSON">Save</button> <button data-load title="Load a saved character (.json)">Load</button><input type="file" accept=".json,application/json" data-load-file hidden></div>` : ""}
       <h2>Motion</h2>
       <select data-clip><option value="">(rest pose)</option>${clips.map((c) => `<option ${c === clipName ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
       ${wardrobeSection(mh)}
@@ -124,6 +124,43 @@ async function start(baseUrl: string): Promise<void> {
       render();
     };
     let pending = 0;
+    // Save / load: a character is its parameters (mh.spec); create(set, spec) makes it again.
+    panel.querySelector<HTMLButtonElement>("[data-save]")?.addEventListener("click", () => {
+      if (!mh) return;
+      const blob = new Blob([JSON.stringify({ metahuman: 1, ...mh.spec, wear: mh.garments }, null, 1)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "metahuman-character.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    });
+    const loadFile = panel.querySelector<HTMLInputElement>("[data-load-file]");
+    panel.querySelector<HTMLButtonElement>("[data-load]")?.addEventListener("click", () => loadFile?.click());
+    if (loadFile)
+      loadFile.onchange = async () => {
+        const file = loadFile.files?.[0];
+        if (!file) return;
+        try {
+          const { metahuman: _v, wear, ...saved } = JSON.parse(await file.text()) as MetaHumanSpec & { metahuman?: number; wear?: string[] };
+          spec = saved;
+          outfit = saved.outfit !== false;
+          await show();
+          if (wear?.length && runtime) await current?.wear(runtime, wear);
+          render();
+        } catch (e) {
+          status("could not load: " + (e as Error).message);
+        }
+      };
+    panel.querySelectorAll<HTMLButtonElement>("[data-face-group-random]").forEach((b) =>
+      b.addEventListener("click", (e) => {
+        e.preventDefault(); // inside <summary>: don't fold
+        if (!mh) return;
+        const group = b.dataset.faceGroupRandom!;
+        const face = set.randomFace(1, Math.random, mh.body["Masculine/Feminine"] ?? 0);
+        mh.setFace(Object.fromEntries(set.faceSliders.filter((f) => f.group === group).map((f) => [f.name, face[f.name]])));
+        render();
+      }),
+    );
     panel.querySelector<HTMLButtonElement>("[data-random]")?.addEventListener("click", () => {
       spec = randomSpec(set);
       void show();
@@ -253,7 +290,7 @@ async function start(baseUrl: string): Promise<void> {
       .map((g) => {
         const sliders = set.faceSliders.filter((f) => f.group === g.name);
         if (!sliders.length) return "";
-        return `<details data-group="${esc(g.name)}" ${open.has(g.name) ? "open" : ""}><summary>${esc(g.label)}</summary>${sliders
+        return `<details data-group="${esc(g.name)}" ${open.has(g.name) ? "open" : ""}><summary>${esc(g.label)} <button data-face-group-random="${esc(g.name)}" title="A random ${esc(g.label.toLowerCase())} that fits this face's kind" style="float:right;font-size:10px;padding:0 6px">random</button></summary>${sliders
           .map((f) => {
             const v = mh.face[f.name] ?? 0;
             const label = f.name.slice(f.name.indexOf(".") + 1);
