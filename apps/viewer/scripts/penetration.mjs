@@ -1,7 +1,8 @@
 // Measures clothing poke-through geometrically: poses each outfit, skins every shown mesh on the CPU
 // exactly as the shader does (dual quaternions), and for every pair of an outer garment and something
 // drawn under it (skin, an inner garment) counts the drawn inner vertices that lie outside the outer
-// garment where it covers them (their body anchor is well inside the outer garment's anchors).
+// garment where it covers them (their body anchor is well inside the outer garment's anchors, and the
+// outer surface met lies over the same spot of the body).
 // Unlike clipping.mjs it sees no decorations or texture holes, only real crossings, with their depth.
 // Usage: node scripts/penetration.mjs [url] [out.json]   (dev server must be running)
 //   OUTFITS=knight,casual  POSES=idle:0,walk:0.3  BODIES=f,m
@@ -203,6 +204,7 @@ await page.evaluate(() => {
                 const h = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) / det;
                 if (h >= 0 && h <= reach && (best === null || h < best)) {
                   best = h;
+                  ray.tri = t;
                   const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
                   const l = Math.hypot(...n) || 1;
                   ray.normal = n.map((x) => x / l);
@@ -268,6 +270,24 @@ await page.evaluate(() => {
   };
 
   const REACH = 0.03;
+  /** Whether two base vertices lie within `rings` rings of each other on the body (a sleeve against a skirt is not one inside the other). */
+  const nearOnBody = (nb, a, b, rings) => {
+    if (a === b) return true;
+    let front = [a];
+    const seen = new Set(front);
+    for (let r = 0; r < rings; r++) {
+      const next = [];
+      for (const v of front)
+        for (let k = nb.start[v]; k < nb.start[v + 1]; k++) {
+          const u = nb.list[k];
+          if (u === b) return true;
+          if (!seen.has(u)) (seen.add(u), next.push(u));
+        }
+      front = next;
+    }
+    return false;
+  };
+  const RINGS = Number(globalThis.__penRings ?? 8);
   /** Penetrations in the current pose: [{ inside, around, count, maxMm }]. */
   window.__penetration = () => {
     const actor = window.__actors.character.actor;
@@ -283,7 +303,8 @@ await page.evaluate(() => {
     const posed = (i) => (i.pos ??= window.__skinCPU(i.mesh));
     for (const outer of info) {
       const { data } = outer;
-      if (data.def.role !== "garment" || data.def.tags?.includes("solid")) continue;
+      // See-through garments (sheer, lace, cut-outs) show what is under them by design.
+      if (data.def.role !== "garment" || data.def.tags?.some((t) => t === "solid" || t === "sheer" || t === "cutouts" || t === "fabric:lace")) continue;
       // The body vertices this garment covers: its anchors, eroded by two rings (hems and openings stay out).
       const cover = new Uint8Array(rt.manifest.vertexCount);
       if (data.def.source.kind === "proxy") {
@@ -325,7 +346,12 @@ await page.evaluate(() => {
           // Only a surface facing the same way (the far wall of a glove round a finger is not a crossing).
           const f = near.ray.normal;
           const facing = f && f[0] * N[i * 3] + f[1] * N[i * 3 + 1] + f[2] * N[i * 3 + 2] > 0.5;
-          if (s !== null && s > 0.0005 && facing) {
+          // The outer surface hit must lie over the same spot of the body (a hanging sleeve outside a skirt is no crossing).
+          const ot = s !== null ? outer.idx[near.ray.tri] : -1;
+          const od = outer.data;
+          const oa = ot < 0 ? -1 : od.dominant ? od.dominant[od.map[ot]] : od.def.source.kind === "base" ? od.map[ot] : -1;
+          const same = oa < 0 || nearOnBody(nb, anchor, oa, RINGS);
+          if (s !== null && s > 0.0005 && facing && same) {
             count++;
             if (s > max) (max = s), (worst = p.map((x) => Math.round(x * 1000) / 1000));
           }

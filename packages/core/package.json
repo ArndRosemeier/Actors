@@ -1,6 +1,6 @@
 {
   "name": "@actors/core",
-  "version": "0.44.7",
+  "version": "0.44.8",
   "private": true,
   "type": "module",
   "main": "src/index.ts",

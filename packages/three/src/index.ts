@@ -253,6 +253,8 @@ const CLEAR_REACH = 0.04;
 const CLEAR_GAP = 0.002;
 const CLEAR_MAX = 0.04;
 const CLEAR_PASSES = 3;
+/** resolveCrossings: how far skin may sink under a garment's rim to clear it (m). */
+const SKIN_SINK = 0.012;
 /** At most this much lift for a fitted garment over the ones under it (m). */
 const MAX_LIFT = 0.04;
 /** Fitted garments under another count only this far out from the body (m): a flaring hem lifts nothing. */
@@ -1722,11 +1724,22 @@ export class ThreeActor {
       const d = this.data.get(n);
       if (d && this.includes(shape, d)) this.writePositions(d, shape);
     }
+    // Fitted garments, garments cut from the body, and the skin itself (innermost, never moved out).
     const worn = this.rendered
-      .filter((d) => d.def.role === "garment" && d.def.source.kind === "proxy" && !!d.dominant && this.shown.has(d.def.name) && this.meshes.has(d.def.name) && this.includes(shape, d))
-      .map((d) => ({ d, order: this.depthOrder(d) }))
+      .filter(
+        (d) =>
+          (d.def.role === "garment" || d.def.role === "body") &&
+          (d.def.source.kind === "base" || !!d.dominant) &&
+          this.shown.has(d.def.name) &&
+          this.meshes.has(d.def.name) &&
+          this.includes(shape, d) &&
+          !seeThrough(d),
+      )
+      .map((d) => ({ d, order: d.def.role === "body" ? -Infinity : this.depthOrder(d) }))
       .sort((a, b) => a.order - b.order);
-    if (worn.length < 2) return;
+    if (worn.filter((w) => w.d.def.role === "garment").length < 1 || worn.length < 2) return;
+    /** The base vertex a render vertex of `d` hangs from. */
+    const anchorOf = (d: MeshData, i: number) => (d.dominant ? d.dominant[d.map[i]] : d.map[i]);
     const nb = this.baseNeighbours();
     const P = shape.positions, BN = shape.normals;
     const positionsOf = (d: MeshData) => this.meshes.get(d.def.name)!.geometry.getAttribute("position").array as Float32Array;
@@ -1736,16 +1749,22 @@ export class ThreeActor {
       return c;
     };
     for (const { d: outer, order } of worn) {
-      const inners = worn.filter((w) => w.order < order).map((w) => w.d);
-      const binding = this.runtime.proxies.get((outer.def.source as { proxy: string }).proxy);
-      if (!inners.length || !binding) continue;
+      if (outer.def.role !== "garment") continue;
+      // Loose garments (hung between the legs, pushed out of the leg colliders) are not fitted to the skin:
+      // the legs move under them, and only the skin they cover all round is cut (garmentCover).
+      const loose = this.usesColliders(outer);
+      const inners = worn.filter((w) => w.order < order && !(loose && w.d.def.role === "body")).map((w) => w.d);
+      const fitted = outer.def.source.kind === "proxy";
+      const binding = fitted ? this.runtime.proxies.get((outer.def.source as { proxy: string }).proxy) : undefined;
+      if (!inners.length || (fitted && !binding)) continue;
       const idxO = lodIndices(outer, level);
       const nO = outer.map.length;
-      const domO = outer.dominant!;
       const movable = !outer.def.tags?.includes("solid") && !outer.def.tags?.includes("tucked") && !this.isShell(outer, positionsOf(outer), idxO);
-      // The body this garment covers: its main anchors, less one ring (its hems and openings).
+      // The body this garment covers: its main anchors (a cut garment: the body under what of it is drawn), less one ring (its hems and openings).
       const anchors = new Uint8Array(this.runtime.manifest.vertexCount);
-      for (let i = 0; i < binding.refs.length; i++) if (binding.weights[i] >= 0.25) anchors[binding.refs[i]] = 1;
+      if (binding) {
+        for (let i = 0; i < binding.refs.length; i++) if (binding.weights[i] >= 0.25) anchors[binding.refs[i]] = 1;
+      } else for (const i of idxO) if (!outer.clip || outer.clip[i] >= 0) anchors[outer.map[i]] = 1;
       const cover = anchors.slice();
       for (let v = 0; v < anchors.length; v++)
         if (anchors[v])
@@ -1756,14 +1775,14 @@ export class ThreeActor {
             }
       // Only the inner garments that reach under this one's cover.
       const under = inners.filter((d) => {
-        for (let i = 0; i < d.map.length; i++) if (cover[d.dominant![d.map[i]]]) return true;
+        for (let i = 0; i < d.map.length; i++) if (cover[anchorOf(d, i)]) return true;
         return false;
       });
       if (!under.length) continue;
       const weld = this.seamWeld(outer, this.source(shape, outer).positions);
       const rings = this.renderRings(outer, weld);
       // Only its triangles over its anchors can be met (a garment that is not moved keeps one grid).
-      const nearCover = (t: number) => !anchors[domO[outer.map[idxO[t * 3]]]] && !anchors[domO[outer.map[idxO[t * 3 + 1]]]] && !anchors[domO[outer.map[idxO[t * 3 + 2]]]];
+      const nearCover = (t: number) => !anchors[anchorOf(outer, idxO[t * 3])] && !anchors[anchorOf(outer, idxO[t * 3 + 1])] && !anchors[anchorOf(outer, idxO[t * 3 + 2])];
       let fixedGrid: TriangleGrid | null = null;
       for (let pass = 0; pass < (movable ? CLEAR_PASSES : 1); pass++) {
         const PO = positionsOf(outer);
@@ -1773,10 +1792,10 @@ export class ThreeActor {
         let pushed = false;
         const parts = under.map((d) => {
           const PI = positionsOf(d), idx = lodIndices(d, level);
-          const src = d.def.source as { proxy: string };
-          const pullable = !d.def.tags?.includes("solid") && !this.isShell(d, PI, idx);
+          const src = d.def.source as { proxy?: string };
+          const pullable = d.def.role === "body" || (!d.def.tags?.includes("solid") && !this.isShell(d, PI, idx));
           const w = this.seamWeld(d, this.source(shape, d).positions);
-          return { d, P: PI, idx, N: surfaceNormals(PI, idx, d.map.length, w), bind: this.runtime.proxies.get(src.proxy), pullable, weld: w };
+          return { d, P: PI, idx, N: surfaceNormals(PI, idx, d.map.length, w), bind: src.proxy ? this.runtime.proxies.get(src.proxy) : undefined, pullable, weld: w };
         });
         // Inner vertices outside this garment: pulled in under it, or else it moves out past them.
         for (const part of parts) {
@@ -1787,7 +1806,7 @@ export class ThreeActor {
             const u = idx[t];
             if (seen[u]) continue;
             seen[u] = 1;
-            const au = d.dominant![d.map[u]];
+            const au = anchorOf(d, u);
             if (!cover[au]) continue;
             const s = gridO.ray(PI[u * 3], PI[u * 3 + 1], PI[u * 3 + 2], -N[u * 3], -N[u * 3 + 1], -N[u * 3 + 2], CLEAR_REACH);
             if (s <= 0) continue;
@@ -1795,17 +1814,21 @@ export class ThreeActor {
             const f = gridO.normal(hit);
             if (f[0] * N[u * 3] + f[1] * N[u * 3 + 1] + f[2] * N[u * 3 + 2] < 0.5) continue;
             let left = s + CLEAR_GAP;
-            if (part.pullable && bind) {
-              // Room to go in: down to 1 mm over the skin the vertex hangs from.
-              const v = d.map[u] * 3;
-              let room = 0;
-              for (let c = 0; c < 3; c++) {
-                let a = 0;
-                for (let k = 0; k < 3; k++) {
-                  const r = bind.refs[v + k];
-                  a += bind.weights[v + k] * (P[r * 3 + c] + BN[r * 3 + c] * 0.001);
+            if (part.pullable) {
+              // Room to go in: a fitted garment down to 1 mm over the skin it hangs from, a cut one onto
+              // the skin, the skin itself (under a garment's rim: unseen) up to SKIN_SINK.
+              let room = d.def.role === "body" ? SKIN_SINK : Math.max(0, (d.def.inflate ?? 0) - 0.001);
+              if (bind) {
+                const v = d.map[u] * 3;
+                room = 0;
+                for (let c = 0; c < 3; c++) {
+                  let a = 0;
+                  for (let k = 0; k < 3; k++) {
+                    const r = bind.refs[v + k];
+                    a += bind.weights[v + k] * (P[r * 3 + c] + BN[r * 3 + c] * 0.001);
+                  }
+                  room += (PI[u * 3 + c] - a) * N[u * 3 + c];
                 }
-                room += (PI[u * 3 + c] - a) * N[u * 3 + c];
               }
               const take = Math.max(0, Math.min(left, room));
               if (take > 0) {
@@ -1835,7 +1858,7 @@ export class ThreeActor {
         }
         // This garment's vertices under an inner one: out past it.
         if (movable) {
-          const gridI = new TriangleGrid(parts.map(({ d, P: PI, idx }) => ({ positions: PI, indices: idx, skip: (t: number) => !cover[d.dominant![d.map[idx[t * 3]]]] })));
+          const gridI = new TriangleGrid(parts.map(({ d, P: PI, idx }) => ({ positions: PI, indices: idx, skip: (t: number) => !cover[anchorOf(d, idx[t * 3])] })));
           const firstTri: number[] = [];
           let count = 0;
           for (const { idx } of parts) firstTri.push((count += idx.length / 3));
@@ -1844,7 +1867,7 @@ export class ThreeActor {
             const v = idxO[t];
             if (seen[v]) continue;
             seen[v] = 1;
-            const av = domO[outer.map[v]];
+            const av = anchorOf(outer, v);
             if (!cover[av]) continue;
             const s = gridI.ray(PO[v * 3], PO[v * 3 + 1], PO[v * 3 + 2], NO[v * 3], NO[v * 3 + 1], NO[v * 3 + 2], CLEAR_REACH);
             if (s < 0) continue;
@@ -1854,7 +1877,7 @@ export class ThreeActor {
             while (gridI.hit >= firstTri[p]) p++;
             const { d, idx } = parts[p];
             const local = gridI.hit - (p ? firstTri[p - 1] : 0);
-            const ai = d.dominant![d.map[idx[local * 3]]];
+            const ai = anchorOf(d, idx[local * 3]);
             if (!cover[ai]) continue;
             need[v] = Math.max(need[v], s + CLEAR_GAP);
             pushed = true;
