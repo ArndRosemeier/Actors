@@ -5,7 +5,8 @@
 // ?base=<url of a served PrivateAssets metahuman/ folder> (e.g. `npx http-server <PrivateAssets>/metahuman --cors -p 8090`).
 import { ActorRuntime, ClipLibraryClips } from "@actors/core";
 import { CharacterStage } from "@actors/generator";
-import { MetaHuman, MetaHumanSet, type MetaHumanHair, type MetaHumanHairKind, type MetaHumanSpec } from "@actors/three";
+import { RACES, RACE_IDS, type RaceId, type RaceSettings, metaHumanRace, randomMetaHumanRaceLook } from "@actors/human";
+import { METAHUMAN_PUPILS, MetaHuman, MetaHumanSet, type MetaHumanHair, type MetaHumanHairKind, type MetaHumanPupil, type MetaHumanSpec, hairFromColour } from "@actors/three";
 
 const params = new URLSearchParams(location.search);
 // ?base= wins; otherwise the files the Pages build unpacks next to this page (metahuman/), if any.
@@ -66,7 +67,10 @@ async function start(baseUrl: string): Promise<void> {
   const canCreate = set.characters.includes("Neutral") && set.faceSliders.length > 0;
   const choices = [...(canCreate ? [CREATE] : []), ...set.characters.filter((c) => c !== "Neutral")];
   let id = params.get("character") && choices.includes(params.get("character")!) ? params.get("character")! : choices[0];
-  let spec: MetaHumanSpec = randomSpec(set);
+  // the people (race, or two for a crossblood) of "(create)" characters; ?race=elf starts with one
+  const startRace = params.get("race") as RaceId | null;
+  let people: RaceSettings = { race: startRace && RACE_IDS.includes(startRace) ? startRace : "human", race2: null, mix: 0.5, size: 0.5 };
+  let spec: MetaHumanSpec = randomSpec(set, false, people);
   let clipName = params.get("clip") ?? (clips.includes("idle") ? "idle" : clips[0]);
   let current: MetaHuman | undefined;
   let remove: (() => void) | undefined;
@@ -154,7 +158,7 @@ async function start(baseUrl: string): Promise<void> {
     // Save / load: a character is its parameters (mh.spec); create(set, spec) makes it again.
     panel.querySelector<HTMLButtonElement>("[data-save]")?.addEventListener("click", () => {
       if (!mh) return;
-      const blob = new Blob([JSON.stringify({ metahuman: 1, ...mh.spec, wear: mh.garments }, null, 1)], { type: "application/json" });
+      const blob = new Blob([JSON.stringify({ metahuman: 1, ...mh.spec, people, wear: mh.garments }, null, 1)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = "metahuman-character.json";
@@ -168,8 +172,9 @@ async function start(baseUrl: string): Promise<void> {
         const file = loadFile.files?.[0];
         if (!file) return;
         try {
-          const { metahuman: _v, wear, ...saved } = JSON.parse(await file.text()) as MetaHumanSpec & { metahuman?: number; wear?: string[] };
+          const { metahuman: _v, wear, people: savedPeople, ...saved } = JSON.parse(await file.text()) as MetaHumanSpec & { metahuman?: number; wear?: string[]; people?: RaceSettings };
           spec = saved;
+          people = savedPeople ?? { race: "human", race2: null, mix: 0.5, size: 0.5 };
           outfit = saved.outfit !== false;
           await show();
           if (wear?.length && runtime) await current?.wear(runtime, wear);
@@ -189,7 +194,7 @@ async function start(baseUrl: string): Promise<void> {
       }),
     );
     panel.querySelector<HTMLButtonElement>("[data-random]")?.addEventListener("click", () => {
-      spec = randomSpec(set, asymmetry);
+      spec = randomSpec(set, asymmetry, people);
       void show();
     });
     panel.querySelectorAll<HTMLSelectElement>("[data-groom]").forEach((sel) => {
@@ -227,6 +232,38 @@ async function start(baseUrl: string): Promise<void> {
     const irisColour = panel.querySelector<HTMLInputElement>("[data-iris-colour]");
     const irisOn = panel.querySelector<HTMLInputElement>("[data-iris-on]");
     if (irisColour && irisOn) irisColour.oninput = irisOn.onchange = () => void mh?.setEyes({ colour: irisOn.checked ? irisColour.value : null });
+    // People: a new race (or crossblood) makes a new random character of it; the mix and size reshape this one
+    const raceSel = panel.querySelector<HTMLSelectElement>("[data-race]");
+    const race2Sel = panel.querySelector<HTMLSelectElement>("[data-race2]");
+    if (raceSel && race2Sel)
+      raceSel.onchange = race2Sel.onchange = () => {
+        people = { ...people, race: raceSel.value as RaceId, race2: (race2Sel.value || null) as RaceId | null };
+        const url = new URL(location.href);
+        url.searchParams.set("race", people.race);
+        history.replaceState(null, "", url);
+        spec = randomSpec(set, asymmetry, people);
+        void show();
+      };
+    for (const el of panel.querySelectorAll<HTMLInputElement>("[data-people]"))
+      el.oninput = () => {
+        people = { ...people, [el.dataset.people as "mix" | "size"]: Number(el.value) };
+        cancelAnimationFrame(pending);
+        pending = requestAnimationFrame(() => mh?.setRace(metaHumanRace(people, (mh.body["Masculine/Feminine"] ?? 0) > 0)));
+      };
+    const tintOn = panel.querySelector<HTMLInputElement>("[data-tint-on]");
+    const tint = panel.querySelector<HTMLInputElement>("[data-tint]");
+    if (tintOn && tint) tintOn.onchange = tint.oninput = () => void mh?.setSkin({ tint: tintOn.checked ? tint.value : null });
+    const glow = panel.querySelector<HTMLInputElement>("[data-eye-glow]");
+    if (glow) glow.oninput = () => void mh?.setEyes({ glow: Number(glow.value) });
+    const pupil = panel.querySelector<HTMLSelectElement>("[data-pupil]");
+    if (pupil) pupil.onchange = () => void mh?.setEyes({ pupil: pupil.value as MetaHumanPupil });
+    const dyeOn = panel.querySelector<HTMLInputElement>("[data-dye-on]");
+    const dye = panel.querySelector<HTMLInputElement>("[data-dye]");
+    if (dyeOn && dye)
+      dyeOn.onchange = dye.oninput = () => {
+        if (!mh) return;
+        for (const [kind, h] of Object.entries(mh.hair)) if (h) void mh.setHair(kind as MetaHumanHairKind, { ...h, dye: dyeOn.checked ? dye.value : undefined });
+      };
     panel.querySelector<HTMLButtonElement>("[data-face-random]")?.addEventListener("click", () => {
       if (!mh) return;
       mh.setFace(randomFace(mh));
@@ -308,6 +345,17 @@ async function start(baseUrl: string): Promise<void> {
       <input type="range" min="${min}" max="${max}" step="${step}" value="${c.value}" data-control="${esc(c.name)}"><span>${c.value.toFixed(step < 0.1 ? 2 : 1)}</span></label>`;
   }
 
+  /** People: the race (and a second one for a crossblood) of a created character. */
+  function peopleSection(): string {
+    const opt = (id: RaceId | "", now: RaceId | null) => `<option value="${id}" ${id === (now ?? "") ? "selected" : ""}>${id ? esc(RACES[id].name) : "(none)"}</option>`;
+    const r = RACES[people.race];
+    return `<h2>People</h2>
+      <label title="${esc(r.description)}"><span>Race</span><select data-race>${RACE_IDS.map((id) => opt(id, people.race)).join("")}</select><span></span></label>
+      <label title="A crossblood: proportions blend by the mix, each trait (skin, eyes, hair) comes from one parent"><span>Crossblood</span><select data-race2>${opt("", people.race2)}${RACE_IDS.filter((id) => id !== people.race).map((id) => opt(id, people.race2)).join("")}</select><span></span></label>
+      ${people.race2 ? `<label><span>Mix</span><input type="range" min="0" max="1" step="0.01" value="${people.mix}" data-people="mix"><span></span></label>` : ""}
+      <label title="Where in the race's height range (${r.heightM[0]}..${r.heightM[1]} m)"><span>Race size</span><input type="range" min="0" max="1" step="0.01" value="${people.size}" data-people="size"><span></span></label>`;
+  }
+
   /** The Actors human pack's garments, fitted onto the MetaHuman (ctrl-click for several). */
   function wardrobeSection(mh: MetaHuman | undefined): string {
     if (!mh || !runtime) return "";
@@ -334,12 +382,15 @@ async function start(baseUrl: string): Promise<void> {
       .join("");
     const colour = (["melanin", "redness", "white"] as const)
       .map((k) => `<label><span>${k}</span><input type="range" min="0" max="1" step="0.01" value="${c[k]}" data-hair-colour="${k}"><span></span></label>`)
-      .join("");
+      .join("") +
+      `<label class="mh-check" title="A colour no natural hair has (leaves, violet, blue-silver): it replaces melanin and redness"><input type="checkbox" data-dye-on ${c.dye ? "checked" : ""}> Dye <input type="color" data-dye value="${c.dye ?? "#4f7a3a"}"></label>`;
     const eyes = set.eyeLibrary.length
       ? `<h2>Eyes</h2><label><span>Iris</span><select data-iris>${set.eyeLibrary
           .map((e) => `<option ${e.id === mh.eyes.iris ? "selected" : ""} value="${esc(e.id)}" style="background:${e.swatch}">${esc(e.id)}</option>`)
           .join("")}</select><span></span></label>
-         <label class="mh-check"><input type="checkbox" data-iris-on ${mh.eyes.colour ? "checked" : ""}> Recolour <input type="color" data-iris-colour value="${mh.eyes.colour ?? "#4a77a8"}"></label>`
+         <label class="mh-check"><input type="checkbox" data-iris-on ${mh.eyes.colour ? "checked" : ""}> Recolour <input type="color" data-iris-colour value="${mh.eyes.colour ?? "#4a77a8"}"></label>
+         <label title="The iris shines by itself (umbrals, drakeborn)"><span>Glow</span><input type="range" min="0" max="1" step="0.01" value="${mh.eyes.glow ?? 0}" data-eye-glow><span></span></label>
+         <label><span>Pupil</span><select data-pupil>${METAHUMAN_PUPILS.map((p) => `<option ${p === (mh.eyes.pupil ?? "round") ? "selected" : ""}>${p}</option>`).join("")}</select><span></span></label>`
       : "";
     const sk = mh.skin ?? { texture: "000", tone: 0.5, undertone: 0.5 };
     const skin = set.skinLibrary.length
@@ -347,9 +398,10 @@ async function start(baseUrl: string): Promise<void> {
           .map((k) => `<option ${k.id === sk.texture ? "selected" : ""} value="${esc(k.id)}" style="background:${k.swatch}">${esc(k.id)}</option>`)
           .join("")}</select><span></span></label>
          <label><span>Tone</span><input type="range" min="0" max="1" step="0.01" value="${sk.tone}" data-skin-tone="tone"><span></span></label>
-         <label><span>Undertone</span><input type="range" min="0" max="1" step="0.01" value="${sk.undertone}" data-skin-tone="undertone"><span></span></label>`
+         <label><span>Undertone</span><input type="range" min="0" max="1" step="0.01" value="${sk.undertone}" data-skin-tone="undertone"><span></span></label>
+         <label class="mh-check" title="A colour no human skin has (an orc's green, an umbral's lavender): the skin's mean colour becomes it, its detail stays"><input type="checkbox" data-tint-on ${sk.tint ? "checked" : ""}> Colour <input type="color" data-tint value="${sk.tint ?? "#6b8a46"}"></label>`
       : "";
-    return `${skin}<h2>Hair</h2>${grooms}${colour}${eyes}`;
+    return `${peopleSection()}${skin}<h2>Hair</h2>${grooms}${colour}${eyes}`;
   }
 
   /** Face sliders by region (folded), symmetric; values in standard deviations of MetaHuman's own faces. */
@@ -396,9 +448,9 @@ async function start(baseUrl: string): Promise<void> {
 
 const pct = (v: number) => `${v > 0 ? "+" : ""}${Math.round(v * 100)}`;
 
-function hairColour(mh: MetaHuman): Pick<MetaHumanHair, "melanin" | "redness" | "white" | "roughness"> {
-  const h = mh.hair.hair ?? mh.hair.eyebrows ?? { melanin: 0.6, redness: 0.25, white: 0, roughness: 0.4 };
-  return { melanin: h.melanin, redness: h.redness, white: h.white, roughness: h.roughness };
+function hairColour(mh: MetaHuman): Pick<MetaHumanHair, "melanin" | "redness" | "white" | "roughness" | "dye"> {
+  const h: Omit<MetaHumanHair, "groom"> = mh.hair.hair ?? mh.hair.eyebrows ?? mh.hair.beard ?? { melanin: 0.6, redness: 0.25, white: 0, roughness: 0.4 };
+  return { melanin: h.melanin, redness: h.redness, white: h.white, roughness: h.roughness, ...(h.dye ? { dye: h.dye } : {}) };
 }
 
 /** Grooms for random characters (MetaHuman Creator's library names). */
@@ -411,12 +463,92 @@ const FLATTERING = {
   mustaches: ["Mustache_S_Full", "Mustache_L_Full"],
 };
 
+/** The races' hair styles (@actors/human races) in MetaHuman Creator's groom library; none = bald. */
+const RACE_GROOMS: Record<string, string[]> = {
+  short: ["Hair_S_Casual", "Hair_S_Clean", "Hair_S_SideSweptFringe"],
+  crop: ["Hair_S_BrushCut", "Hair_S_Clean"],
+  tousled: ["Hair_S_Messy", "Hair_M_BobMessy"],
+  buzz: ["Hair_S_BrushCut", "Hair_S_AfroFade"],
+  slick: ["Hair_S_SlickBack"],
+  shoulder: ["Hair_M_BobStraight", "Hair_M_Layered", "Hair_M_BobSlick"],
+  long: ["Hair_L_Straight", "Hair_L_StraightBangs"],
+  ponytail: ["Hair_S_LowPonytail"],
+  undercut: ["Hair_M_FauxMohawk"],
+  braids: ["Hair_M_TwistedBraids", "Hair_S_Cornrows", "Hair_S_UpdoBraids"],
+  braid: ["Hair_S_UpdoBraids", "Hair_M_TwistedBraids"],
+  topknot: ["Hair_S_UpdoBuns", "Hair_S_Updo"],
+  bun: ["Hair_S_Updo", "Hair_S_UpdoBuns"],
+  dreadlocks: ["Hair_M_TwistedBraids"],
+  mohawk: ["Hair_M_Mohawk"],
+  tonsure: ["Hair_S_HairLoss"],
+  wild: ["Hair_L_MessyClumps", "Hair_S_Messy"],
+  leaves: ["Hair_L_MessyClumps"], // until sylvans get leaf hair: a messy mane in leaf colours
+};
+const RACE_BEARDS: Record<string, [MetaHumanHairKind, string[]]> = {
+  stubble: ["beard", ["Beard_S_Uneven"]],
+  short: ["beard", ["Beard_S_Full", "Beard_S_Curly"]],
+  full: ["beard", ["Beard_M_Curly", "Beard_S_Full"]],
+  long: ["beard", ["Beard_L_Full"]],
+  braided: ["beard", ["Beard_L_Full"]],
+  forked: ["beard", ["Beard_L_Messy"]],
+  goatee: ["beard", ["Goatee_M_Pointed", "Goatee_L_Wavy"]],
+  mustache: ["mustache", ["Mustache_L_Full", "Mustache_S_Full"]],
+  mutton: ["beard", ["Beard_M_MuttonChops"]],
+  chinstrap: ["beard", ["Goatee_S_ChinStrap"]],
+};
+const RACE_BROWS: Record<string, string[]> = {
+  normal: ["Eyebrows_M_Natural", "Eyebrows_M_Full"],
+  thin: ["Eyebrows_M_Thin", "Eyebrows_M_Fine"],
+  thick: ["Eyebrows_M_Thick", "Eyebrows_M_FlatThick"],
+  arched: ["Eyebrows_M_SlightArch", "Eyebrows_M_Swept"],
+  bushy: ["Eyebrows_M_Dense", "Eyebrows_M_Unruly"],
+  unibrow: ["Eyebrows_M_Dense"],
+};
+
+/**
+ * A random character of a people (not plain human): the race's build, skin, hair and eye distributions
+ * (@actors/human randomMetaHumanRaceLook) on a good-looking face, with the race's shape (metaHumanRace).
+ */
+function randomRaceSpec(set: MetaHumanSet, people: RaceSettings, asym: boolean): MetaHumanSpec {
+  const r = Math.random;
+  const pick = <T>(a: T[]): T | undefined => a[Math.floor(r() * a.length)];
+  const look = randomMetaHumanRaceLook(people, r);
+  const have = new Set(set.hairLibrary.map((g) => g.groom));
+  const from = (list: string[] | undefined) => pick((list ?? []).filter((g) => have.has(g)));
+  const colour = { ...hairFromColour(look.hair), white: look.grey, roughness: 0.4 };
+  const hair: MetaHumanSpec["hair"] = {};
+  const scalp = from(RACE_GROOMS[look.hairStyle]);
+  if (scalp) hair.hair = { groom: scalp, ...colour };
+  const brows = from(RACE_BROWS[look.browStyle]);
+  if (brows) hair.eyebrows = { groom: brows, ...colour };
+  if (look.beard && RACE_BEARDS[look.beardStyle]) {
+    const [kind, list] = RACE_BEARDS[look.beardStyle];
+    const g = from(list);
+    if (g) hair[kind] = { groom: g, ...colour };
+  }
+  const smooth = set.skinLibrary.filter((t) => t.wrinkles === undefined || t.wrinkles < 0.35);
+  const face = set.attractiveFace(r, look.body["Masculine/Feminine"]);
+  if (asym) {
+    const lr = set.randomFace(1, r, 0, 0.25);
+    for (const f of set.faceSliders) if (f.kind === "asym") face[f.name] = lr[f.name];
+  }
+  return {
+    face,
+    body: look.body,
+    hair,
+    eyes: { iris: pick(set.eyeLibrary)?.id, colour: look.eyes.colour, glow: look.eyes.glow, pupil: look.eyes.pupil },
+    skin: smooth.length ? { texture: pick(smooth)!.id, ...look.skin } : undefined,
+    race: metaHumanRace(people, look.woman),
+  };
+}
+
 /**
  * A random character that looks well: a face close to the average of MetaHuman's own (MetaHumanSet.attractiveFace),
  * clearly a man or a woman, fit, well-proportioned (legs a little long), smooth skin, natural hair colour. Players
  * who want a plain, odd or old character have the sliders.
  */
-function randomSpec(set: MetaHumanSet, asym = false): MetaHumanSpec {
+function randomSpec(set: MetaHumanSet, asym = false, people?: RaceSettings): MetaHumanSpec {
+  if (people && (people.race !== "human" || people.race2)) return randomRaceSpec(set, people, asym);
   const r = Math.random;
   const pick = <T>(a: T[]): T | undefined => a[Math.floor(r() * a.length)];
   const masc = (r() < 0.5 ? -1 : 1) * (0.6 + r() * 1.0); // Masculine/Feminine: negative = masculine
