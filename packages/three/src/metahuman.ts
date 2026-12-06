@@ -10,7 +10,7 @@
 // MetaHumans share) through `Retargeter`, on a fitted skeleton built from the MetaHuman bones.
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { type ActorRuntime, type Clip, type FittedSkeleton, type MeshData, type Quat, type Vec3, Retargeter, createPose, fitProxy, proxySkin, quatFromTo } from "@actors/core";
+import { type ActorRuntime, type Clip, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, createPose, fitProxy, proxySkin, quatFromTo } from "@actors/core";
 import { createClothMaterial } from "./materials";
 import { MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders";
 import { garmentLayer } from "./layers";
@@ -959,6 +959,13 @@ export class MetaHuman {
           mat.envMapIntensity = 0.6;
           mat.roughness = 1;
           skinShader(mat, m.geometry);
+          // Vertex tangents (the glTFs carry none): without them three derives a tangent frame per pixel, which
+          // breaks at UV seams, and MetaHuman's normal maps then show a lit step there (forearm, ankle).
+          const g = m.geometry;
+          if (!g.getAttribute("tangent") && g.index && g.getAttribute("uv") && g.getAttribute("normal")) {
+            g.computeTangents();
+            mat.normalMapType = THREE.TangentSpaceNormalMap;
+          }
         }
         if (mat.name === "lashes") {
           mat.alphaToCoverage = true;
@@ -1340,7 +1347,9 @@ export class MetaHuman {
       if (m.isSkinnedMesh) m.bind(m.skeleton, m.matrixWorld);
     });
     for (const [b, [p, q]] of saved) {
-      if (b.name !== "pelvis") b.position.copy(this.restLocal.get(b)!.p);
+      // the pelvis keeps its animated place while a clip plays (update() sets it); at rest it takes the new rest
+      // place, else longer legs would reach below the floor
+      if (b.name !== "pelvis" || !this.retargeter) b.position.copy(this.restLocal.get(b)!.p);
       else b.position.copy(p);
       b.quaternion.copy(q);
     }
@@ -1381,7 +1390,10 @@ export class MetaHuman {
       return qrot(conj(worldQ[p]), d);
     });
     this.fitted = {
-      names: bones.map((b) => b.name),
+      // Fingers and toes are left out of retargeting (renamed, so no clip track reaches them): the Actors clips'
+      // finger curls are made for MakeHuman hands and clench MetaHuman's into claws, and toe tracks splay the
+      // toes. They keep the MetaHuman bind pose: open, relaxed hands and straight toes.
+      names: bones.map((b) => (OWN_POSE.test(b.name) ? `own:${b.name}` : b.name)),
       parents,
       heads,
       tails,
@@ -1391,7 +1403,7 @@ export class MetaHuman {
     };
     this.fittedBones = bones;
     this.fittedWorld = worldQ;
-    if (this.clip) this.retargeter = new Retargeter(this.fitted, this.clip, { inPlace: "drift" });
+    if (this.clip) this.retargeter = new Retargeter(this.fitted, this.clip, RETARGET);
   }
   private fittedWorld: Quat[] = [];
 
@@ -1399,7 +1411,7 @@ export class MetaHuman {
   play(clip: Clip): void {
     this.clip = clip;
     this.time = 0;
-    this.retargeter = new Retargeter(this.fitted, clip, { inPlace: "drift" });
+    this.retargeter = new Retargeter(this.fitted, clip, RETARGET);
   }
 
   stop(): void {
@@ -1470,6 +1482,16 @@ export class MetaHuman {
     });
   }
 }
+
+/**
+ * Retargeting options: feet take only the clip's change since its rest pose, not its rest direction. Both rigs
+ * stand flat-footed at rest, but MetaHuman's ankle-to-ball bone slopes differently from the Actors foot bone, so
+ * turning it onto the clip's direction pitched the toes into the floor.
+ */
+const RETARGET: RetargetOptions = { inPlace: "drift", align: (b) => LIMB_BONES.test(b) && !/^foot_[lr]$/.test(b) };
+
+/** MetaHuman finger and toe bones: not driven by Actors clips. */
+const OWN_POSE = /^(thumb|index|middle|ring|pinky)_(metacarpal|0[1-3])_[lr]$|^(bigtoe|indextoe|middletoe|ringtoe|littletoe)_0[1-3]_[lr]$|^ball_[lr]$/;
 
 /** Preferred child that a bone points at (the retargeter aligns limb bones by this direction). */
 const TAIL_CHILD: Record<string, string> = {

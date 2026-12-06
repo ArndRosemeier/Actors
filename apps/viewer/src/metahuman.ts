@@ -16,9 +16,10 @@ const PACK = `${import.meta.env.BASE_URL}packs/human/manifest.json`;
 
 panel.className = "dog-panel mh-panel";
 // The body controls shown first; the measurements sit folded below them.
-const MAIN_BODY = ["Height", "Masculine/Feminine", "Fat", "Muscularity"];
+const MAIN_BODY = ["Height", "Inseam", "Masculine/Feminine", "Fat", "Muscularity"];
 const MAIN_RANGE: Record<string, { min: number; max: number }> = {
   Height: { min: 148, max: 198 },
+  Inseam: { min: 60, max: 110 }, // leg length: MetaHuman allows 48..110 cm; its presets sit at 64..79
   "Masculine/Feminine": { min: -2, max: 2 },
   Fat: { min: -2, max: 2 },
   Muscularity: { min: -2, max: 2 },
@@ -243,7 +244,8 @@ async function start(baseUrl: string): Promise<void> {
     const r = MAIN_RANGE[c.name] ?? ranges[c.name] ?? c;
     const min = Math.min(r.min, c.value), max = Math.max(r.max, c.value);
     const step = c.max - c.min > 10 ? 0.5 : 0.05;
-    return `<label title="${esc(c.name)}: ${min.toFixed(1)} … ${max.toFixed(1)} (MetaHuman allows ${c.min} … ${c.max}; this character: ${c.own})"><span>${esc(c.name)}</span>
+    const label = c.name === "Inseam" ? "Leg length" : c.name;
+    return `<label title="${esc(c.name)}: ${min.toFixed(1)} … ${max.toFixed(1)} (MetaHuman allows ${c.min} … ${c.max}; this character: ${c.own})"><span>${esc(label)}</span>
       <input type="range" min="${min}" max="${max}" step="${step}" value="${c.value}" data-control="${esc(c.name)}"><span>${c.value.toFixed(step < 0.1 ? 2 : 1)}</span></label>`;
   }
 
@@ -332,6 +334,8 @@ function randomSpec(set: MetaHumanSet, asym = false): MetaHumanSpec {
   const body: Record<string, number> = {
     "Masculine/Feminine": masc,
     Height: 168 + (r() + r() - 1) * 16 - masc * 7,
+    // leg length: MetaHuman's presets have rather short legs (inseam 0.40..0.46 of height); lean longer
+    Inseam: 78 + (r() + r() - 1) * 10,
     Fat: (r() + r() - 1) * 1.8,
     Muscularity: (r() + r() - 1) * 1.6,
   };
