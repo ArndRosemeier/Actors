@@ -9,7 +9,7 @@
 // fingers close around the handle by its thickness (replacing the clip's finger pose for that hand); a
 // second grip mark brings the other hand to the weapon with two-bone arm IK every frame.
 import * as THREE from "three";
-import { FINGER_LIMITS, type GripFrame, type GripMark, type HandJoints, type JointBend, PALM_LIMITS, THUMB_OVER, type Vec3, bentChain, handGripFrame, markFrame, twoBoneIk, weaponInHand, wrapFinger, wrapThumb } from "@actors/core";
+import { FINGER_LIMITS, bowDraw, fitStrap, type GripFrame, type GripMark, type HandJoints, type JointBend, PALM_LIMITS, THUMB_OVER, type Vec3, bentChain, handGripFrame, markFrame, reverseFrame, twoBoneIk, weaponInHand, wrapFinger, wrapThumb } from "@actors/core";
 
 export type Side = "l" | "r";
 
@@ -29,8 +29,29 @@ export interface HoldOptions {
   hand?: Side;
   /** Turn of the weapon about its handle, degrees (180: edge toward the palm). */
   turn?: number;
+  /**
+   * Wrist tilt, degrees: the hand bends sideways at the wrist (about the palm's normal) on top of what the
+   * clip does, so the business end leans toward the knuckles for positive angles (the wrist toward the
+   * little finger, as a fighter cocks it to point a blade at the foe). Clips made for a weapon in hand
+   * often want 15 to 30; the hand keeps its grip on the handle.
+   */
+  tilt?: number;
+  /** Reverse grip: the business end sticks out below the little finger. */
+  reverse?: boolean;
+  /**
+   * The strap of a shield (its "strap" mark): the shield then turns on the handle by itself so the strap
+   * lies on the forearm and the board against the back of the hand and arm, face out (`turn` and
+   * `reverse` are chosen for it).
+   */
+  strap?: GripMark;
   /** Grip mark for the other hand: it is brought there by arm IK every frame. */
   second?: GripMark;
+  /**
+   * A bow: the string mesh (hidden and drawn live), the marks where it meets the limbs and where the arrow
+   * nocks at rest. The other hand draws the string when it comes back behind the nock; `arrow` (its nock
+   * at its origin, +Y toward the head) is shown on the string while it is drawn.
+   */
+  bow?: { string?: THREE.Object3D; tip: GripMark; tip2: GripMark; nock: GripMark; arrow?: THREE.Object3D };
   /** Turn of the other hand about the handle at its grip, degrees. */
   secondTurn?: number;
   /** How much the other hand follows the weapon (0..1, default 1). */
@@ -46,6 +67,10 @@ interface Held {
   /** The other hand's grip frame in its hand bone's space, and its finger bends. */
   secondGrip?: THREE.Matrix4;
   secondBends: { bone: THREE.Bone; rest: THREE.Quaternion; delta: THREE.Quaternion }[];
+  /** The wrist tilt as a turn in the hand bone's own space, and the hand's turn before and after it last frame. */
+  tilt?: { hand: THREE.Bone; q: THREE.Quaternion; before?: THREE.Quaternion; after?: THREE.Quaternion };
+  /** The live string of a bow: two thin segments, tip to the drawing point to tip2 (in the bow's space). */
+  string?: { upper: THREE.Mesh; lower: THREE.Mesh; draw: number; base: THREE.Matrix4 };
 }
 
 const FINGERS = ["index", "middle", "ring", "pinky", "thumb"] as const;
@@ -75,7 +100,16 @@ export class Holds {
     const held = this.held.get(hand);
     if (!held) return undefined;
     held.object.removeFromParent();
+    if (held.string) {
+      held.string.upper.removeFromParent();
+      held.string.lower.removeFromParent();
+      held.string.upper.geometry.dispose();
+      if (held.options.bow?.string) held.options.bow.string.visible = true;
+      held.options.bow?.arrow?.removeFromParent();
+    }
     for (const b of [...held.bends, ...held.secondBends]) b.bone.quaternion.copy(b.rest);
+    const t = held.tilt;
+    if (t?.after && t.hand.quaternion.equals(t.after)) t.hand.quaternion.copy(t.before!);
     this.held.delete(hand);
     return held.object;
   }
@@ -101,7 +135,79 @@ export class Holds {
   update(): void {
     for (const [side, held] of this.held) {
       for (const b of held.bends) b.bone.quaternion.copy(b.rest).multiply(b.delta);
+      const t = held.tilt;
+      if (t) {
+        // On top of the clip's wrist; when nothing set the hand since last frame, from the same start again.
+        const q = t.hand.quaternion;
+        const before = t.after && q.equals(t.after) ? t.before! : q.clone();
+        q.copy(before).multiply(t.q);
+        t.before = before;
+        t.after = q.clone();
+      }
       if (held.options.second && held.secondGrip) this.reach(other(side), held);
+      if (held.options.bow) this.drawString(side, held);
+    }
+  }
+
+  /** How far the bow in hand `side` is drawn (0..1), from the last update. */
+  drawn(side: Side = "l"): number {
+    return this.held.get(side)?.string?.draw ?? 0;
+  }
+
+  /** The bow's string through the drawing hand (or straight at rest), and the arrow on it. */
+  private drawString(side: Side, held: Held): void {
+    const bow = held.options.bow!;
+    if (!held.string) {
+      const material = bow.string instanceof THREE.Mesh ? bow.string.material : new THREE.MeshStandardMaterial({ color: 0xd8d0b8, roughness: 0.8 });
+      // A unit segment along +Y from its origin, scaled to each half of the string.
+      const geometry = new THREE.CylinderGeometry(0.0015, 0.0015, 1, 6).translate(0, 0.5, 0);
+      held.string = { upper: new THREE.Mesh(geometry, material), lower: new THREE.Mesh(geometry, material), draw: 0, base: held.object.matrix.clone() };
+      held.object.add(held.string.upper, held.string.lower);
+      if (bow.string) bow.string.visible = false;
+      if (bow.arrow) held.object.add(bow.arrow);
+    }
+    const str = held.string;
+    const fingers = ["index_03", "middle_03"].map((n) => this.rig.bone(`${n}_${other(side)}`));
+    // The bow sits in the hand as fitted; it may turn on its handle toward the drawing hand.
+    held.object.matrix.copy(str.base);
+    this.rig.object.updateMatrixWorld(true);
+    const mark = frameMatrix(markFrame(held.mark));
+    const toMark = held.object.matrixWorld.clone().multiply(mark).invert();
+    const nockM = new THREE.Vector3(...bow.nock.point).applyMatrix4(mark.clone().invert());
+    let draw = 0;
+    let hand = nockM.clone();
+    if (fingers.every(Boolean)) {
+      const h = new THREE.Vector3();
+      for (const f of fingers) h.add(f!.getWorldPosition(new THREE.Vector3()).multiplyScalar(0.5));
+      h.applyMatrix4(toMark);
+      const d = bowDraw(v3(h), v3(nockM));
+      draw = d.draw;
+      if (draw > 0) {
+        // Turn the bow in the fist (about the handle, then across it) by as much as it is drawn.
+        const turn = new THREE.Matrix4().makeRotationY(d.turn * draw).multiply(new THREE.Matrix4().makeRotationX(d.pitch * draw));
+        held.object.matrix.copy(str.base).multiply(mark).multiply(turn).multiply(mark.clone().invert());
+        held.object.updateMatrixWorld(true);
+        hand = h.applyMatrix4(turn.clone().invert());
+      }
+    }
+    str.draw = draw;
+    // In the bow's own space: the string's middle between rest and the hand.
+    const mid = nockM.clone().lerp(hand, draw).applyMatrix4(mark);
+    const nock = new THREE.Vector3(...bow.nock.point);
+    const span = (m: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3) => {
+      const d = b.clone().sub(a);
+      m.position.copy(a);
+      m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.clone().normalize());
+      m.scale.set(1, d.length(), 1);
+    };
+    span(str.upper, mid, new THREE.Vector3(...bow.tip.point));
+    span(str.lower, mid, new THREE.Vector3(...bow.tip2.point));
+    if (bow.arrow) {
+      // Nock on the string, the shaft over the bow hand toward the aim.
+      const rest = new THREE.Vector3(...held.mark.point).addScaledVector(new THREE.Vector3(...markFrame(held.mark).y), 0.05);
+      bow.arrow.visible = str.draw > 0.5 && mid.distanceTo(nock) > 0.05;
+      bow.arrow.position.copy(mid);
+      bow.arrow.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), rest.sub(mid).normalize());
     }
   }
 
@@ -126,16 +232,39 @@ export class Holds {
   private fit(side: Side, held: Held): void {
     const hand = this.rig.bone(`hand_${side}`);
     const handRest = this.rig.restModel(`hand_${side}`);
-    const frame = this.gripFrame(side, held.mark.thickness);
-    if (!hand || !handRest || !frame) throw new Error(`hold: this skeleton has no ${side === "r" ? "right" : "left"} hand with finger bones`);
+    const plain = this.gripFrame(side, held.mark.thickness);
+    if (!hand || !handRest || !plain) throw new Error(`hold: this skeleton has no ${side === "r" ? "right" : "left"} hand with finger bones`);
+    let { turn = 0, reverse = false } = held.options;
+    const strap = held.options.strap;
+    const elbow = this.rig.restModel(`lowerarm_${side}`);
+    const joints = this.joints(side);
+    if (strap && elbow && joints) {
+      // The palm faces the thumb side of the knuckles' plane; the board lies against the back of the hand.
+      const knuckles = new THREE.Vector3();
+      for (const j of [joints.index, joints.middle, joints.ring, joints.pinky]) knuckles.add(new THREE.Vector3(...j).multiplyScalar(0.25));
+      const toThumb = new THREE.Vector3(...joints.thumb).sub(knuckles);
+      const x = new THREE.Vector3(...plain.x);
+      const back = v3(x.multiplyScalar(-(Math.sign(x.dot(toThumb)) || 1)));
+      ({ turn, reverse } = fitStrap(plain, held.mark, strap.point, v3(new THREE.Vector3().setFromMatrixPosition(elbow)), back));
+    }
+    const frame = reverse ? reverseFrame(plain) : plain;
     // The weapon in model space at rest, then in the hand bone's space.
-    const { rotation, position } = weaponInHand(frame, held.mark, held.options.turn ?? 0);
+    const { rotation, position } = weaponInHand(frame, held.mark, turn);
     const model = new THREE.Matrix4().compose(new THREE.Vector3(...position), new THREE.Quaternion(...rotation), new THREE.Vector3(1, 1, 1));
     const local = handRest.clone().invert().multiply(model);
     held.object.matrixAutoUpdate = false;
     held.object.matrix.copy(local);
+    if (held.string) held.string.base.copy(local);
     hand.add(held.object);
     held.bends = this.bends(side, frame, held.mark.thickness);
+    held.tilt = undefined;
+    if (held.options.tilt) {
+      // About the palm's normal, in the hand bone's own space (a turn at the wrist).
+      const restQ = new THREE.Quaternion();
+      handRest.decompose(new THREE.Vector3(), restQ, new THREE.Vector3());
+      const axis = new THREE.Vector3(...frame.x).applyQuaternion(restQ.invert()).normalize();
+      held.tilt = { hand, q: new THREE.Quaternion().setFromAxisAngle(axis, (held.options.tilt * Math.PI) / 180) };
+    }
     held.secondBends = [];
     held.secondGrip = undefined;
     const second = held.options.second;
@@ -258,7 +387,7 @@ export function readGripMarks(root: THREE.Object3D): WeaponMarks {
   const out: WeaponMarks = { frames: {} };
   root.traverse((o) => {
     const name = o.name.toLowerCase();
-    if (!/^(grip2?|tip|nock|strap|sheath)$/.test(name)) return;
+    if (!/^(grip2?|tip2?|nock|strap|sheath)$/.test(name)) return;
     const m = inv.clone().multiply(o.matrixWorld);
     const e = m.elements;
     const mark: GripMark = {

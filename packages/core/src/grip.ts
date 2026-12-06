@@ -80,6 +80,40 @@ export function handGripFrame(h: HandJoints, thickness: number): GripFrame {
   return { origin, x: cross(y, z), y, z };
 }
 
+/**
+ * A grip frame turned end for end: the business end sticks out below the little finger, as a dagger in a
+ * reverse grip (and the edge faces the other way).
+ */
+export function reverseFrame(f: GripFrame): GripFrame {
+  const y = scale(f.y, -1);
+  const z = scale(f.z, -1);
+  return { origin: f.origin, x: cross(y, z), y, z };
+}
+
+/**
+ * How a strapped shield sits on the arm: the turn about the handle (degrees, as `weaponInHand` takes it)
+ * and whether the grip is reversed, so that its `strap` point (weapon space) lies toward the `elbow`
+ * along the forearm and its face (the mark's +Z) points the way the back of the hand does (`back`, a
+ * direction): the board lies against the back of the hand and the forearm, the fingers close round the
+ * handle from the side away from it.
+ */
+export function fitStrap(hand: GripFrame, mark: GripMark, strap: Vec3, elbow: Vec3, back: Vec3): { turn: number; reverse: boolean } {
+  const face = markFrame(mark).z;
+  const toElbow = normalize(sub(elbow, hand.origin));
+  const p = normalize(back);
+  let best = { turn: 0, reverse: false, score: -Infinity };
+  for (const reverse of [false, true]) {
+    const f = reverse ? reverseFrame(hand) : hand;
+    for (let turn = 0; turn < 360; turn += 5) {
+      const { rotation, position } = weaponInHand(f, mark, turn);
+      const s = add(rotate(rotation, strap), position);
+      const score = dot(normalize(sub(s, f.origin)), toElbow) + dot(rotate(rotation, face), p);
+      if (score > best.score) best = { turn, reverse, score };
+    }
+  }
+  return { turn: best.turn, reverse: best.reverse };
+}
+
 /** The weapon's own frame at a grip mark. */
 export function markFrame(m: GripMark): GripFrame {
   const y = normalize(m.axis);
@@ -271,4 +305,25 @@ export function twoBoneIk(a: Vec3, b: Vec3, c: Vec3, target: Vec3, pole: Vec3): 
   const c1 = add(a, rotate(upper, sub(c, a)));
   const lower = quatFromTo(normalize(sub(c1, elbow)), normalize(sub(add(a, scale(u, d)), elbow)));
   return { upper, lower };
+}
+
+/**
+ * How far a bow's string follows the drawing hand, and how the bow turns in the fist so the string takes
+ * the hand in. `hand` (the point between the drawing fingers) and `nock` (where the arrow sits on the
+ * string at rest) are in the bow's grip frame: +Y up the bow, +Z its aim. `draw` is 0 at rest and 1 with
+ * the string in the hand; `turn` (radians, about +Y) and then `pitch` (about +X) are how far the bow must
+ * turn on its handle for the hand to lie behind it, level with the nock. The string goes with the hand
+ * while the hand is behind the string within a bow's reach and the turns stay small, and snaps back when
+ * the hand moves away.
+ */
+export function bowDraw(hand: Vec3, nock: Vec3): { draw: number; turn: number; pitch: number } {
+  const [x, y, z] = hand;
+  const back = Math.hypot(x, z);
+  const turn = -Math.atan2(x, -z);
+  const pitch = Math.atan2(y - nock[1], back);
+  const pull = back + nock[2];
+  const ramp = (v: number, a: number, b: number) => Math.min(1, Math.max(0, (v - a) / (b - a)));
+  const deg = (r: number) => (Math.abs(r) * 180) / Math.PI;
+  const draw = ramp(pull, -0.02, 0.03) * (1 - ramp(deg(turn), 35, 50)) * (1 - ramp(deg(pitch), 25, 35)) * (1 - ramp(pull, 0.8, 0.9));
+  return { draw, turn, pitch };
 }

@@ -2,6 +2,7 @@
 // node scripts/grip-shot.mjs <weapon> <clip|-> <seconds> <out.png> [view] [size]
 //   weapon: a stand-in (sword, dagger, greatsword, axe, staff, shield; several with commas) or a .glb URL
 //   view: hand (close on the right hand), handl, axis (down the handle), palm, back, body, or x,y,z,tx,ty,tz
+// EXTRA="&tilt=30&turn=90" adds hold options to the page URL.
 // Needs `npm run dev` and the page's ?base= and ?clips= servers (see clip-reel.mjs); BASE and CLIPS env override them.
 import { chromium } from "playwright-core";
 const [weapon, clip, t, out, view = "hand", size = "640"] = process.argv.slice(2);
@@ -11,7 +12,7 @@ page.on("pageerror", (e) => console.error("pageerror", e.message));
 page.on("console", (m) => { if (m.type() === "error") console.error("console", m.text()); });
 const base = process.env.BASE ?? "http://127.0.0.1:8090/";
 const clips = process.env.CLIPS ?? "http://127.0.0.1:8091/index.json";
-const url = `http://localhost:5173/metahuman.html?base=${base}&clips=${clips}&character=${process.env.CHARACTER ?? "Mikel"}&weapon=${weapon}`;
+const url = `http://localhost:5173/metahuman.html?base=${base}&clips=${clips}&character=${process.env.CHARACTER ?? "Mikel"}&weapon=${weapon}${process.env.EXTRA ?? ""}`;
 await page.goto(url);
 await page.waitForFunction(() => window.metahuman?.mh, null, { timeout: 300000 });
 await page.waitForTimeout(1000);
