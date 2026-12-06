@@ -121,7 +121,14 @@ const PUSH = /* glsl */ `
     // points along the thigh there, and the cloth, skinned between the legs, belongs on top).
     vec3 side = n - axis * dot( n, axis );
     vec3 up = vec3( 0.0, 1.0, 0.0 ) - axis * axis.y;
-    vec3 m = mix( side, up, smoothstep( 0.3, 0.8, 1.0 - abs( axis.y ) ) );
+    // On a level leg: cloth beside it goes out sideways (lifting it onto the lap would bare the hip),
+    // cloth above or below it (skinned between the legs) goes up.
+    vec3 rad = d / max( dist, 1e-5 );
+    rad.y = max( rad.y, 0.0 );
+    rad -= axis * dot( rad, axis );
+    float rl = length( rad );
+    vec3 lap = rl > 1e-4 ? mix( up, rad / rl, smoothstep( 0.4, 0.8, rl ) * ( 1.0 - smoothstep( 0.6, 0.95, rad.y / rl ) ) ) : up;
+    vec3 m = mix( side, lap, smoothstep( 0.3, 0.8, 1.0 - abs( axis.y ) ) );
     // Cloth swung into a leg stops at it: back the way it swung, so it stays in front of the leg
     // (or behind it) instead of sliding round to the side and baring it.
     vec3 back = vec3( -swayO.x, 0.0, -swayO.y );
@@ -137,6 +144,7 @@ const PUSH = /* glsl */ `
   }
 }
 `;
+
 
 /** Adds cloth motion and leg-capsule collision to a skinned garment material (call after DQS). */
 export function useColliders<T extends THREE.Material>(material: T, uniforms: ColliderUniforms): T {
