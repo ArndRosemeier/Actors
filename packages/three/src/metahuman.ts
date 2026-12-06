@@ -208,8 +208,19 @@ export class MetaHumanSet {
 
   /** Face sliders (empty when the set has no face.json): MetaHuman Creator's face model, symmetric, per region. */
   get faceSliders(): MetaHumanFaceSlider[] {
-    return (this.faceFile?.sliders ?? []).map(({ name, group, kind }) => ({ name, group, kind }));
+    // The file's own "asym" sliders (the presets' left/right differences, under 1 mm) are too faint to steer a
+    // face; left/right sliders are made here instead from each region's rigid sliders and first shape.
+    const sym = (this.faceFile?.sliders ?? []).filter((f) => f.kind !== "asym").map(({ name, group, kind }) => ({ name, group, kind }));
+    const lr = sym.filter((f) => f.kind === "rigid" || /\.shape1$/.test(f.name)).map((f) => ({ name: f.name + LR, group: f.group, kind: "asym" as const }));
+    return [...sym, ...lr];
   }
+
+  /**
+   * Per neutral face vertex: −1 (character's right) .. 1 (left), smooth across the midline (tanh of x / 15 mm).
+   * A left/right slider moves the left side as its symmetric slider does and the right side the opposite way.
+   * Set by the first MetaHuman made from this set (it knows where the vertices are).
+   */
+  lateral?: Float32Array;
 
   private bodyRangeCache?: Promise<Record<string, { min: number; max: number }>>;
 
@@ -275,7 +286,7 @@ export class MetaHumanSet {
    */
   faceField(target: Record<string, number>, from: Record<string, number> = {}): Float32Array | undefined {
     if (!this.faceFile || !this.faceData) return undefined;
-    return faceDeltas(this.faceFile.sliders, this.faceData, this.file.face.count, target, from);
+    return faceDeltas(this.faceFile.sliders, this.faceData, this.file.face.count, target, from, this.lateral);
   }
 
   /** Vertices of the neutral MetaHuman body and face (all face parts). */
@@ -325,17 +336,21 @@ export function faceDeltas(
   count: number,
   target: Record<string, number>,
   from: Record<string, number> = {},
+  lateral?: Float32Array,
 ): Float32Array | undefined {
   let out: Float32Array | undefined;
   for (const s of sliders) {
     const w = (target[s.name] ?? 0) - (from[s.name] ?? 0);
-    if (Math.abs(w) < 1e-4) continue;
+    // its left/right slider (name + ".lr"): + on the character's left, − on the right (needs `lateral`)
+    const wl = lateral ? (target[s.name + LR] ?? 0) - (from[s.name + LR] ?? 0) : 0;
+    if (Math.abs(w) < 1e-4 && Math.abs(wl) < 1e-4) continue;
     out ??= new Float32Array(count * 3);
     const idx = new Uint16Array(data, s.offset, s.count);
     const q = new Int16Array(data, s.offset + s.count * 2, s.count * 3);
-    const k = w * s.scale;
     for (let i = 0; i < s.count; i++) {
-      const j = idx[i] * 3;
+      const v = idx[i];
+      const k = (w + (wl ? wl * lateral![v] : 0)) * s.scale;
+      const j = v * 3;
       out[j] += q[i * 3] * k;
       out[j + 1] += q[i * 3 + 1] * k;
       out[j + 2] += q[i * 3 + 2] * k;
@@ -343,6 +358,9 @@ export function faceDeltas(
   }
   return out;
 }
+
+/** Suffix of a left/right face slider: "<slider>.lr" (MetaHumanSet.faceSliders, kind "asym"). */
+export const LR = ".lr";
 
 /** A skin of MetaHuman Creator's skin system (MetaHuman.setSkin). */
 export interface MetaHumanSkin {
@@ -710,6 +728,18 @@ export class MetaHuman {
     }
     for (const m of all) this.deformables.push(...deformablesOf(m, faceMeshes.includes(m) ? "face" : "body", inv));
     this.materials(all);
+    if (!this.set.lateral) {
+      const lat = new Float32Array(this.set.faceCount);
+      const v = new THREE.Vector3();
+      for (const def of this.deformables) {
+        if (def.part !== "face") continue;
+        for (let i = 0; i < def.geo.length; i++) {
+          v.fromArray(def.rest, i * 3).applyMatrix4(def.toModel);
+          lat[def.geo[i]] = Math.tanh(v.x / 0.015); // +X = the character's left
+        }
+      }
+      this.set.lateral = lat;
+    }
     if (hair) this.attachHair(hair, inv);
     this.setOutfit(this.outfitMeshes.length > 0);
     this.buildFitted();

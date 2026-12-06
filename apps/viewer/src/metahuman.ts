@@ -158,7 +158,7 @@ async function start(baseUrl: string): Promise<void> {
         e.preventDefault(); // inside <summary>: don't fold
         if (!mh) return;
         const group = b.dataset.faceGroupRandom!;
-        const face = set.randomFace(1, Math.random, mh.body["Masculine/Feminine"] ?? 0, asymmetry ? 0.7 : 0);
+        const face = set.randomFace(1, Math.random, mh.body["Masculine/Feminine"] ?? 0, asymmetry ? 0.25 : 0);
         mh.setFace(Object.fromEntries(set.faceSliders.filter((f) => f.group === group).map((f) => [f.name, face[f.name]])));
         render();
       }),
@@ -204,7 +204,7 @@ async function start(baseUrl: string): Promise<void> {
     if (irisColour && irisOn) irisColour.oninput = irisOn.onchange = () => void mh?.setEyes({ colour: irisOn.checked ? irisColour.value : null });
     panel.querySelector<HTMLButtonElement>("[data-face-random]")?.addEventListener("click", () => {
       if (!mh) return;
-      mh.setFace(set.randomFace(1, Math.random, mh.body["Masculine/Feminine"] ?? 0, asymmetry ? 0.7 : 0));
+      mh.setFace(set.randomFace(1, Math.random, mh.body["Masculine/Feminine"] ?? 0, asymmetry ? 0.25 : 0));
       render();
     });
     const asymBox = panel.querySelector<HTMLInputElement>("[data-asymmetry]");
@@ -302,14 +302,14 @@ async function start(baseUrl: string): Promise<void> {
         return `<details data-group="${esc(g.name)}" ${open.has(g.name) ? "open" : ""}><summary>${esc(g.label)} <button data-face-group-random="${esc(g.name)}" title="A random ${esc(g.label.toLowerCase())} that fits this face's kind" style="float:right;font-size:10px;padding:0 6px">random</button></summary>${sliders
           .map((f) => {
             const v = mh.face[f.name] ?? 0;
-            const label = f.name.slice(f.name.indexOf(".") + 1).replace(/^asym(\d+)$/, "left/right $1");
+            const label = f.name.slice(f.name.indexOf(".") + 1).replace(/\.lr$/, " L/R");
             return `<label title="${esc(f.name)} (${f.kind})"><span>${esc(label)}</span><input type="range" min="-3" max="3" step="0.05" value="${v}" data-face="${esc(f.name)}"><span>${v.toFixed(2)}</span></label>`;
           })
           .join("")}</details>`;
       })
       .join("");
     const asymToggle = set.hasAsymmetry
-      ? `<label class="mh-check" title="Left/right differences. Off: the face stays symmetric (its left/right sliders go to 0)."><input type="checkbox" data-asymmetry ${asymmetry ? "checked" : ""}> Asymmetry</label>`
+      ? `<label class="mh-check" title="Left/right sliders (L/R): + moves the character's left side as the slider does and the right side the other way. Off: the face stays symmetric (they go to 0)."><input type="checkbox" data-asymmetry ${asymmetry ? "checked" : ""}> Asymmetry</label>`
       : "";
     return `${asymToggle}<h2>Face <span style="float:right"><button data-face-random style="font-size:11px;padding:1px 7px">random</button> <button data-face-reset style="font-size:11px;padding:1px 7px">reset</button></span></h2>${groups}`;
   }
@@ -354,5 +354,5 @@ function randomSpec(set: MetaHumanSet, asym = false): MetaHumanSpec {
     if (m) hair.mustache = { groom: m, ...colour };
   }
   const recolour = r() < 0.4 ? pick(["#4a77a8", "#6c8a4e", "#7b8b93", "#8a6d3b", "#3f6f86"]) : null;
-  return { face: set.randomFace(1, r, masc, asym ? 0.7 : 0), body, hair, eyes: { iris: pick(set.eyeLibrary)?.id, colour: recolour ?? null }, skin };
+  return { face: set.randomFace(1, r, masc, asym ? 0.25 : 0), body, hair, eyes: { iris: pick(set.eyeLibrary)?.id, colour: recolour ?? null }, skin };
 }

@@ -47,6 +47,14 @@ describe("MetaHuman face sliders", () => {
     expect(Array.from(f).map((x) => +x.toFixed(6))).toEqual([0.2, 0, 0, 0, 0, 0, 0, -0.4, -0.3, 0, 0, 0]);
   });
 
+  it("left/right sliders move each side by its lateral weight: + on the left, − on the right", () => {
+    const lateral = new Float32Array([1, 0, -1, 0]); // vertex 0 left, 2 right
+    const f = faceDeltas(sliders, data, 4, { "a.lr": 1 }, {}, lateral)!;
+    expect(f[0]).toBeCloseTo(0.1, 6); // left: as "a" at +1
+    expect(f[7]).toBeCloseTo(0.2, 6); // right: as "a" at −1 (its delta there is −0.2)
+    expect(faceDeltas(sliders, data, 4, { "a.lr": 1 })).toBeUndefined(); // no lateral weights: nothing
+  });
+
   it("moves relative to the character's own values, and returns nothing when nothing moves", () => {
     expect(faceDeltas(sliders, data, 4, { a: 0.5 }, { a: 0.5 })).toBeUndefined();
     const f = faceDeltas(sliders, data, 4, { a: 1 }, { a: 0.5 })!;
