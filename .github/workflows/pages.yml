@@ -79,7 +79,9 @@ jobs:
       - name: Clipping gate
         working-directory: apps/viewer
         run: |
-          npx playwright-core install chromium
+          # The runner's own Chrome (Playwright's download does not support every runner image).
+          export CHROMIUM_PATH="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
+          echo "browser: $CHROMIUM_PATH"
           npx vite --port 5173 --strictPort > "$RUNNER_TEMP/vite.log" 2>&1 &
           for i in $(seq 1 60); do curl -sf http://localhost:5173/ > /dev/null && break; sleep 2; done
           node scripts/clipping-gate.mjs http://localhost:5173/

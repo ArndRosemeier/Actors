@@ -11,7 +11,7 @@ import { existsSync, writeFileSync } from "node:fs";
 
 const [url = "http://localhost:5173/", out = "screenshots/penetration.json"] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const browser = await chromium.launch({
-  // Elsewhere (CI): the Chromium that `npx playwright-core install chromium` put in Playwright's cache.
+  // Elsewhere: CHROMIUM_PATH (CI passes the runner's Chrome), else Playwright's own download.
   executablePath: process.env.CHROMIUM_PATH ?? (existsSync("/opt/pw-browsers/chromium") ? "/opt/pw-browsers/chromium" : undefined),
   args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
 });
