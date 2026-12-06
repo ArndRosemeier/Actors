@@ -74,6 +74,15 @@ jobs:
           npx tsx rust/golden/dump-robot.ts apps/viewer/public/packs "$RUNNER_TEMP/golden"
           ACTORS_PACKS=apps/viewer/public/packs ACTORS_GOLDEN="$RUNNER_TEMP/golden" cargo test --manifest-path rust/Cargo.toml --test golden --test parts --test robot --test face_rig -- --nocapture
       - run: npm run build
+      # Garment clipping may only go down: every outfit, two bodies, four poses, measured against
+      # apps/viewer/scripts/clipping-baseline.json (about 6 minutes; see scripts/clipping-gate.mjs).
+      - name: Clipping gate
+        working-directory: apps/viewer
+        run: |
+          npx playwright-core install chromium
+          npx vite --port 5173 --strictPort > "$RUNNER_TEMP/vite.log" 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://localhost:5173/ > /dev/null && break; sleep 2; done
+          node scripts/clipping-gate.mjs http://localhost:5173/
       # A fresh Vite + TypeScript app installs the package tarballs, typechecks and builds.
       - run: npm run check:consumer
       # Release tarballs (dependencies point at the release URLs) plus the asset packs archive.
