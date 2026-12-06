@@ -449,6 +449,27 @@ mh.play(await combat.loadClip("sns attack (2)"));
 - **Fingers.** MetaHumans keep their own relaxed hands for the human pack's clips (their finger curls make claws). `mh.setClipFingers(true)` lets a clip's fingers through, which mocap with proper hands (Mixamo) needs for fists and grips; `false` goes back to the bind pose.
 - **Looking at them.** `metahuman.html?base=<metahuman files>&clips=<library index.json>` lists the library's clips in the clip menu (`&fingers=0` keeps the hands still). `node apps/viewer/scripts/clip-reel.mjs "<that URL>" <outDir> [--character Mikel] [--only "a,b"] [--size 480x480] [--view x,y,z,tx,ty,tz]` films each clip as an MP4 with a fixed time step (loops twice), for review pages.
 
+### Weapons in the hand
+
+`mh.hold(weapon, mark, options)` puts a weapon or tool in a hand so it is held the way a person holds it: the weapon becomes a child of the hand bone, its grip lies along the closed fist, the fingers close around the handle by its thickness (they wrap a 2.5 cm dagger grip tighter than a 3.5 cm haft), and a second grip brings the other hand to the weapon by arm IK every frame.
+
+```ts
+import { readGripMarks } from "@actors/three";
+
+const sword = await new GLTFLoader().loadAsync("weapons/weapon_short_sword_t1.glb");
+const marks = readGripMarks(sword.scene);              // the model's "grip", "grip2", "tip", ... nodes
+mh.hold(sword.scene, marks.grip!);                     // right hand
+mh.hold(greatsword, marks2.grip!, { second: marks2.grip2 });   // left hand on the second grip by IK
+mh.hold(shield, shieldMarks.grip!, { hand: "l" });     // shields and bows in the left hand
+mh.release("r");                                       // gives the object back (not disposed)
+```
+
+- **Grip marks** (the format the weapon models carry): empty glTF nodes in the weapon, each node's frame a mark. `grip`: where the main hand holds, origin at the centre of the handle inside the fist, +Y along the handle toward the business end (blade tip, axe head, staff top, upper bow limb), +Z the leading edge or striking face (bow: toward the target; shield: the outward face). `grip2`: the second hand (near the pommel of a two-hander, further down a staff or spear). glTF extras `{"thickness": 0.031}` on both: the handle's width in metres where the hand sits. Optional: `tip` (end of the blade or head, for trails), `nock` (bow string), `strap` (shield forearm strap), `sheath` (where it hangs on the body). Simplest: model the weapon with `grip` at the origin, the handle along +Y and the edge along +Z. Without a model file, give a `GripMark` `{ point, axis, edge, thickness }` in the weapon's own space.
+- **Options:** `hand` ("r" default, "l"), `turn` (degrees about the handle; 180 puts the edge toward the palm), `second` (the other hand's mark), `secondTurn`, `secondWeight` (0..1: how much the other hand follows, e.g. 0 while a one-handed clip plays with a staff).
+- **How the hand closes** (`@actors/core` grip module, the same maths in Rust `actors_core::grip`): the hand's grip frame runs along the knuckles (so the handle lies diagonally across the palm), 1.2 cm palm-side of the knuckle joints plus the handle's radius. Each finger's palm bone cups a little toward the handle, the first bone turns to cross it square (fingers close side by side), then joint by joint each bone turns until it lies against the handle or reaches its limit. The fingers replace the clip's finger pose for that hand while it holds something.
+- **Other skeletons:** `new Holds(rig)` from `@actors/three` works for any skeleton with game-engine hand bones (`hand_r`, `index_metacarpal_r`, `index_01_r` ... `thumb_03_r`, `upperarm_l`, `lowerarm_l`); call `holds.update()` each frame after the animation.
+- **Checking a grip:** `metahuman.html?...&weapon=sword` (stand-ins: `sword`, `dagger`, `greatsword`, `axe`, `staff`, `shield`, several with commas, or a `.glb` URL) and `node apps/viewer/scripts/grip-shot.mjs <weapon> <clip> <seconds> <out.png> [hand|axis|palm|back|body]` for stills; clip-reel films with `&weapon=` in its URL.
+
 ## Hero costumes
 
 Capes (that swing in Engine), collars, masks, belts and chest emblems with their finishes: see

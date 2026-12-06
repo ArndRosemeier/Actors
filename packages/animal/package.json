@@ -1,6 +1,6 @@
 {
   "name": "@actors/animal",
-  "version": "0.46.0",
+  "version": "0.47.0",
   "private": true,
   "type": "module",
   "main": "src/index.ts",
@@ -11,6 +11,6 @@
     "./library": "./src/library.ts"
   },
   "dependencies": {
-    "@actors/core": "0.46.0"
+    "@actors/core": "0.47.0"
   }
 }

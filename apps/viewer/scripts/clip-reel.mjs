@@ -69,7 +69,7 @@ for (const name of clips) {
   for (let f = 0; f < count; f++) {
     const png = await page.evaluate((dt) => {
       const { mh, stage } = window.metahuman;
-      if (dt > 0) mh.update(dt);
+      mh.update(dt);
       stage.renderer.render(stage.scene, stage.camera);
       return stage.renderer.domElement.toDataURL("image/png");
     }, f === 0 ? 0 : 1 / fps);

@@ -19,6 +19,8 @@ import { type ShellCache, type ShellGarment, type ShellInput, type ShellUnder, t
 import { garmentLayer } from "./layers";
 import { GLSL_NOISE, GLSL_PATTERN, SKIN_PATTERNS, type SkinPatternId } from "./racepatterns";
 import { type EarFrame, type MetaHumanRace, type RaceRegion, type RegionFrame, RaceMap, earFrame, earTip, raceShapes, regionEdit, regionFrames } from "./metahumanRace";
+import { type HoldOptions, Holds, type Side } from "./hold";
+import type { GripMark } from "@actors/core";
 
 export interface MetaHumanControl {
   name: string;
@@ -859,6 +861,21 @@ export class MetaHuman {
   private clip?: Clip;
   private time = 0;
   private readonly pose = createPose(1);
+  /**
+   * Weapons and tools in the hands (see `hold`). The grip maths is @actors/core's, shared with the Engine side.
+   */
+  readonly holds: Holds = new Holds({
+    object: this.object,
+    bone: (n) => this.bones.get(n),
+    restModel: (n) => {
+      const b = this.bones.get(n);
+      return b && this.restModel.get(b);
+    },
+    restLocal: (n) => {
+      const b = this.bones.get(n);
+      return b && this.restLocal.get(b)?.q;
+    },
+  });
   private headCards = new THREE.Group();
   /** The people's shape (setRace) and its map of the rest pose (null: none). */
   race?: MetaHumanRace;
@@ -2184,6 +2201,11 @@ export class MetaHuman {
 
   /** Sets every bone to the (new) rest pose and recomputes the inverse binds. */
   private rebind(): void {
+    this.rebindBones();
+    this.holds.refit();
+  }
+
+  private rebindBones(): void {
     const saved = new Map<THREE.Bone, [THREE.Vector3, THREE.Quaternion]>();
     for (const b of this.bones.values()) {
       saved.set(b, [b.position.clone(), b.quaternion.clone()]);
@@ -2278,6 +2300,21 @@ export class MetaHuman {
     this.buildFitted();
   }
 
+  /**
+   * Puts a weapon or tool in a hand: `object` (its own space in metres) is held at grip mark `mark`, the
+   * fingers close around the handle by its thickness, and `options.second` brings the other hand to a
+   * second grip by IK every frame (two-handers, staffs, bows). See docs/using-actors.md, "Weapons in the hand".
+   */
+  hold(object: THREE.Object3D, mark: GripMark, options?: HoldOptions): void {
+    this.holds.hold(object, mark, options);
+    this.holds.update();
+  }
+
+  /** Lets go of what a hand holds and returns it (not disposed). */
+  release(hand: Side = "r"): THREE.Object3D | undefined {
+    return this.holds.release(hand);
+  }
+
   /** Plays a retargetable Actors clip (`ActorRuntime.loadClip`). */
   play(clip: Clip): void {
     this.clip = clip;
@@ -2297,7 +2334,10 @@ export class MetaHuman {
 
   update(dt: number): void {
     const rt = this.retargeter;
-    if (!rt) return;
+    if (!rt) {
+      this.holds.update();
+      return;
+    }
     this.time += dt;
     const n = this.fitted.names.length;
     if (this.pose.rotations.length !== n * 4) Object.assign(this.pose, createPose(n));
@@ -2328,6 +2368,7 @@ export class MetaHuman {
     const bone = this.fittedBones[ri];
     const parentM = pi >= 0 ? this.poseModel(pi, modelQ) : this.parentModel(bone);
     bone.position.copy(new THREE.Vector3(...model).applyMatrix4(parentM.clone().invert()));
+    this.holds.update();
     this.updateColliders();
     this.updateShells();
   }
@@ -2342,6 +2383,8 @@ export class MetaHuman {
   }
 
   dispose(): void {
+    this.holds.release("r");
+    this.holds.release("l");
     this.object.removeFromParent();
     this.object.traverse((o) => {
       const m = o as THREE.Mesh;
