@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { controlWeights, faceDeltas, gridWeights, randomSliders, skinPixels, toneRatio, type MetaHumanControl } from "./metahuman";
+import { controlWeights, faceDeltas, gridWeights, populationFace, randomSliders, skinPixels, toneRatio, type MetaHumanControl } from "./metahuman";
 
 const controls: MetaHumanControl[] = [
   { name: "Height", min: 135, max: 220, neutral: 171.75 },
@@ -61,6 +61,26 @@ describe("MetaHuman face sliders", () => {
     seed = 7;
     expect(randomSliders(names, 3, rnd)).toEqual(a);
     expect(Math.max(...Object.values(a).map(Math.abs))).toBeLessThanOrEqual(4);
+  });
+});
+
+describe("MetaHuman face population", () => {
+  const sliders = [{ name: "jaw" }, { name: "nose" }];
+  const pop = { mean: [0.5, -0.2], masculine: [2, 0], residuals: [[1, 1], [-1, -1], [0, 0]] };
+
+  it("moves the face with Masculine/Feminine and mixes the population's faces, so correlated sliders stay correlated", () => {
+    let seed = 11;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+    // spread 0: exactly the mean plus the masculine trend
+    expect(populationFace(sliders, pop, 0, rnd, -1)).toEqual({ jaw: -1.5, nose: -0.2 });
+    // the residual rows move jaw and nose together: over many faces they correlate strongly
+    const faces = Array.from({ length: 400 }, () => populationFace(sliders, pop, 1, rnd));
+    const mean = (f: (x: Record<string, number>) => number) => faces.reduce((s, x) => s + f(x), 0) / faces.length;
+    const mj = mean((x) => x.jaw), mn = mean((x) => x.nose);
+    const cov = mean((x) => (x.jaw - mj) * (x.nose - mn));
+    const sj = Math.sqrt(mean((x) => (x.jaw - mj) ** 2)), sn = Math.sqrt(mean((x) => (x.nose - mn) ** 2));
+    expect(cov / (sj * sn)).toBeGreaterThan(0.7);
+    expect(Math.max(...faces.flatMap((x) => Object.values(x)).map(Math.abs))).toBeLessThanOrEqual(4);
   });
 });
 

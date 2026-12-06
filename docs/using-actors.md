@@ -361,7 +361,7 @@ figures.play(stag, "walk", { speed: groundSpeed / (deer.speedOf("Walk") * s) });
 
 ## MetaHumans (Epic, private)
 
-An alternative to the generated humans: the 20 MetaHuman Creator presets (14 women, 6 men) from Unreal Engine 5.8, with their skin, eyes, teeth, hair cards and default outfit, reshaped by MetaHuman Creator's 29 body controls and animated with the human pack's clips. They are Epic MetaHuman content, so like the library animals they are **not** in Actors, its releases or its Pages site: they live in [ArndRosemeier/PrivateAssets](https://github.com/ArndRosemeier/PrivateAssets) under `metahuman/` (built from UE exports by `tools/metahuman-build.mjs` there). Ship them only inside a built game, never as files of their own (check Epic's MetaHuman licence terms before a release); copy them into your game the same way as the library animals (submodule, then copy `metahuman/` into `public/` before `dev`/`build`, git-ignored).
+An alternative to the generated humans: the 20 MetaHuman Creator presets (14 women, 6 men) from Unreal Engine 5.8, with their skin, eyes, teeth, hair cards and default outfit, reshaped by MetaHuman Creator's 29 body controls and animated with the human pack's clips. They are Epic MetaHuman content, so they are **not** in Actors' git history or its package releases: they live in [ArndRosemeier/PrivateAssets](https://github.com/ArndRosemeier/PrivateAssets) under `metahuman/` (built from UE exports by `tools/metahuman-build.mjs` there). Ship them only inside a built game, never as files of their own (check Epic's MetaHuman licence terms before a release); copy them into your game the same way as the library animals (submodule, then copy `metahuman/` into `public/` before `dev`/`build`, git-ignored).
 
 ```ts
 import { ActorRuntime } from "@actors/core";
@@ -386,7 +386,7 @@ mh.update(dt);
 
 `MetaHuman.create(set, spec)` builds a character from MetaHuman Creator's own parameters instead of a preset: the set's `Neutral` character (MetaHuman Creator's blank template) with
 
-- **face**: `set.faceSliders`, MetaHuman Creator's face model compressed to symmetric sliders per face region (`set.faceGroups`: nose, jaw, eyes...), each moving the region as a whole ("up", "forward", "apart", "tilt") or changing its form ("shape 1..n"). 201 sliders in 15 regions; they rebuild MetaHuman Creator's own presets to about 0.5 mm (median). Values are in standard deviations of the face model (0 = the template; presets sit around ±1 to ±2.6, the viewer offers -6..6). `set.randomFace()` draws a plausible face; `mh.setFace({...})` changes it live (hair cards follow).
+- **face**: `set.faceSliders`, MetaHuman Creator's face model compressed to symmetric sliders per face region (`set.faceGroups`: nose, jaw, eyes...), each moving the region as a whole ("up", "forward", "apart", "tilt") or changing its form ("shape 1..n"). 201 sliders in 15 regions; they rebuild MetaHuman Creator's own presets to about 0.5 mm (median). Values are in standard deviations of the face model (0 = the template; presets sit around ±1 to ±2.6, the viewer offers -6..6). `set.randomFace(spread, random, masculine)` draws a plausible face: with the set's face population (face.json `population`: MetaHuman Creator's own presets fitted onto the sliders) it is the mean face, moved by the population's trend for the body's Masculine/Feminine value (negative = masculine; pass `mh.body["Masculine/Feminine"]` so face and body agree), plus a random mix of the presets' faces, so regions that go together stay together, and a little independent variation per slider (`spread` 1 = as varied as the presets). Without a population every slider is drawn on its own, which gives odd faces. `mh.setFace({...})` changes it live (hair cards follow).
 - **body**: the 29 body controls, as for presets.
 - **hair**: any groom of MetaHuman Creator's library (`set.hairLibrary`: scalp hair, eyebrows, beards, moustaches) fitted to the Neutral head, in any colour of MetaHuman's melanin model; `mh.setHair(kind, { groom, melanin, redness, white, roughness } | null)`.
 - **eyes**: `set.eyeLibrary` (the presets' irises), optionally recoloured: `mh.setEyes({ iris: "Vivian", colour: "#4a77a8" })`.
@@ -394,7 +394,7 @@ mh.update(dt);
 
 ```ts
 const mh = await MetaHuman.create(set, {
-  face: set.randomFace(),
+  face: set.randomFace(1, Math.random, -1.2), // a face that goes with the masculine body below
   body: { Height: 182, "Masculine/Feminine": -1.2 },
   hair: { hair: { groom: "Hair_S_Casual", melanin: 0.8, redness: 0.2, white: 0, roughness: 0.4 } },
   eyes: { iris: "Ada", colour: "#6c8a4e" },
@@ -407,7 +407,7 @@ const saved = mh.spec; // the parameters as they are now: create(set, saved) mak
 
 `await mh.wear(runtime, ["polo", "future-trousers", "biker-boots"])` dresses any MetaHuman (preset or created) in garments of the Actors human pack (`runtime` = `ActorRuntime.shared(".../human/manifest.json")`, names of its meshes with role `garment`). The set's `makehuman.bin` says where every vertex of the pack's base mesh lies on the neutral MetaHuman (bone-by-bone transfer, then onto the skin), so each garment is fitted with its own binding, follows `setBody`/`setFace`, is skinned to the MetaHuman skeleton (skirts with the pack's leg blending and leg capsules), and hides the skin under it. Take MetaHuman Creator's own outfit off for them (`setOutfit(false)`); `wear(runtime, [])` takes them off.
 
-To preview, serve PrivateAssets' `metahuman/` folder (with CORS) and open `metahuman.html?base=<its URL>` from `npm run dev`: character (or "(create)" with a random-character button, face sliders per region, skin, hair, eyes), clip, outfit, Actors wardrobe and a slider per body control.
+To preview, open [metahuman.html](https://arndrosemeier.github.io/Actors/metahuman.html) on the Pages site (Arnd decided on 2026-12-06 that the site may serve the files: the Pages build unpacks the archive named in `apps/viewer/metahuman-data.txt`, a `metahuman-data-<n>` release asset made from PrivateAssets' `metahuman/` without `raw/` and `solvane/`), or locally serve PrivateAssets' `metahuman/` folder (with CORS) and open `metahuman.html?base=<its URL>` from `npm run dev`: character (or "(create)" with a random-character button, face sliders per region, skin, hair, eyes), clip, outfit, Actors wardrobe and a slider per body control.
 
 ## Hero costumes
 

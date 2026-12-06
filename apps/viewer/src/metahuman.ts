@@ -1,13 +1,15 @@
 // MetaHumans: Epic's MetaHuman Creator characters as an alternative to the generated humans, reshaped by
 // MetaHuman Creator's body controls and animated with the Actors clips. The characters are Epic MetaHuman
-// content, kept in the private PrivateAssets repo (metahuman/) and never part of this site: open this page
-// with ?base=<url of a served PrivateAssets metahuman/ folder> (e.g. `npx http-server <PrivateAssets>/metahuman --cors -p 8090`).
+// content from the PrivateAssets repo (metahuman/), never in this repo's git history. The Pages build unpacks them
+// into metahuman/ next to this page (apps/viewer/metahuman-data.txt); locally, open this page with
+// ?base=<url of a served PrivateAssets metahuman/ folder> (e.g. `npx http-server <PrivateAssets>/metahuman --cors -p 8090`).
 import { ActorRuntime } from "@actors/core";
 import { CharacterStage } from "@actors/generator";
 import { MetaHuman, MetaHumanSet, type MetaHumanHair, type MetaHumanHairKind, type MetaHumanSpec } from "@actors/three";
 
 const params = new URLSearchParams(location.search);
-const base = params.get("base");
+// ?base= wins; otherwise the files the Pages build unpacks next to this page (metahuman/), if any.
+const HOSTED = `${import.meta.env.BASE_URL}metahuman/`;
 const panel = document.getElementById("panel")!;
 const view = document.getElementById("view")!;
 const PACK = `${import.meta.env.BASE_URL}packs/human/manifest.json`;
@@ -15,13 +17,15 @@ const PACK = `${import.meta.env.BASE_URL}packs/human/manifest.json`;
 panel.className = "dog-panel mh-panel";
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
-if (!base) {
+void (async () => {
+  const base = params.get("base") ?? (await fetch(HOSTED + "index.json").then((r) => (r.ok && (r.headers.get("content-type") ?? "").includes("json") ? HOSTED : null)).catch(() => null));
+  if (base) return start(base);
   panel.innerHTML = `<h1>MetaHumans</h1>
     <p class="note">Epic's MetaHuman Creator characters (the 20 presets of UE 5.8) with MetaHuman Creator's body controls, animated with the Actors clips.
-    The characters are Epic MetaHuman content and live in the private PrivateAssets repo (<code>metahuman/</code>), never on this site.</p>
+    The characters are Epic MetaHuman content from the PrivateAssets repo (<code>metahuman/</code>); this build has no copy of them.</p>
     <p class="note">To preview: serve PrivateAssets' <code>metahuman/</code> folder (e.g. <code>npx http-server metahuman --cors -p 8090</code>)
     and open this page with <code>?base=http://localhost:8090/</code>.</p>`;
-} else void start(base);
+})();
 
 async function start(baseUrl: string): Promise<void> {
   const stage = new CharacterStage(view);
@@ -70,7 +74,7 @@ async function start(baseUrl: string): Promise<void> {
   function render(): void {
     const mh = current;
     panel.innerHTML = `<h1>MetaHumans</h1>
-      <p class="note">MetaHuman Creator presets (Epic MetaHuman content, private PrivateAssets repo). Body controls as in MetaHuman Creator: each slider also brings the proportions that statistically come with it.</p>
+      <p class="note">Epic MetaHuman content, under Epic's MetaHuman licence terms. "(create)" builds a character from MetaHuman Creator's own parameters, no preset. Body controls as in MetaHuman Creator: each slider also brings the proportions that statistically come with it.</p>
       <p class="note" data-status></p>
       <h2>Character</h2>
       <select data-character>${choices.map((c) => `<option ${c === id ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
@@ -153,7 +157,7 @@ async function start(baseUrl: string): Promise<void> {
     if (irisColour && irisOn) irisColour.oninput = irisOn.onchange = () => void mh?.setEyes({ colour: irisOn.checked ? irisColour.value : null });
     panel.querySelector<HTMLButtonElement>("[data-face-random]")?.addEventListener("click", () => {
       if (!mh) return;
-      mh.setFace(set.randomFace());
+      mh.setFace(set.randomFace(1, Math.random, mh.body["Masculine/Feminine"] ?? 0));
       render();
     });
     panel.querySelector<HTMLButtonElement>("[data-face-reset]")?.addEventListener("click", () => {
@@ -278,5 +282,5 @@ function randomSpec(set: MetaHumanSet): MetaHumanSpec {
     if (m) hair.mustache = { groom: m, ...colour };
   }
   const recolour = r() < 0.4 ? pick(["#4a77a8", "#6c8a4e", "#7b8b93", "#8a6d3b", "#3f6f86"]) : null;
-  return { face: set.randomFace(), body, hair, eyes: { iris: pick(set.eyeLibrary)?.id, colour: recolour ?? null }, skin };
+  return { face: set.randomFace(1, r, masc), body, hair, eyes: { iris: pick(set.eyeLibrary)?.id, colour: recolour ?? null }, skin };
 }
