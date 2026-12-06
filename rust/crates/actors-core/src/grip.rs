@@ -117,6 +117,54 @@ pub fn weapon_in_hand(hand: &GripFrame, mark: &GripMark, turn: f64) -> (Quat, Ve
     (rotation, sub(hand.origin, quat_rotate(rotation, mark.point)))
 }
 
+/// A grip frame turned end for end: the business end sticks out below the little finger, as a dagger in a
+/// reverse grip (and the edge faces the other way).
+pub fn reverse_frame(f: &GripFrame) -> GripFrame {
+    let y = scale(f.y, -1.0);
+    let z = scale(f.z, -1.0);
+    GripFrame { origin: f.origin, x: cross(y, z), y, z }
+}
+
+/// How a strapped shield sits on the arm: the turn about the handle (degrees, as `weapon_in_hand` takes
+/// it) and whether the grip is reversed, so its `strap` point (weapon space) lies toward the `elbow` along
+/// the forearm and its face (the mark's +Z) points the way the back of the hand does (`back`).
+pub fn fit_strap(hand: &GripFrame, mark: &GripMark, strap: Vec3, elbow: Vec3, back: Vec3) -> (f64, bool) {
+    let face = mark_frame(mark).z;
+    let to_elbow = normalize(sub(elbow, hand.origin));
+    let p = normalize(back);
+    let mut best = (0.0, false, f64::NEG_INFINITY);
+    for reverse in [false, true] {
+        let f = if reverse { reverse_frame(hand) } else { *hand };
+        for step in 0..72 {
+            let turn = f64::from(step) * 5.0;
+            let (rotation, position) = weapon_in_hand(&f, mark, turn);
+            let s = add(quat_rotate(rotation, strap), position);
+            let score = dot(normalize(sub(s, f.origin)), to_elbow) + dot(quat_rotate(rotation, face), p);
+            if score > best.2 {
+                best = (turn, reverse, score);
+            }
+        }
+    }
+    (best.0, best.1)
+}
+
+/// How far a bow's string follows the drawing hand (`draw`, 0..1), and how far the bow turns in the fist
+/// (`turn` about +Y, then `pitch` about +X, radians) so the hand lies behind it level with the nock.
+/// `hand` and `nock` are in the bow's grip frame (+Y up the bow, +Z its aim). Mirrors `bowDraw`.
+pub fn bow_draw(hand: Vec3, nock: Vec3) -> (f64, f64, f64) {
+    let [x, y, z] = hand;
+    let back = x.hypot(z);
+    let turn = -x.atan2(-z);
+    let pitch = (y - nock[1]).atan2(back);
+    let pull = back + nock[2];
+    let ramp = |v: f64, a: f64, b: f64| ((v - a) / (b - a)).clamp(0.0, 1.0);
+    let draw = ramp(pull, -0.02, 0.03)
+        * (1.0 - ramp(turn.abs().to_degrees(), 35.0, 50.0))
+        * (1.0 - ramp(pitch.abs().to_degrees(), 25.0, 35.0))
+        * (1.0 - ramp(pull, 0.8, 0.9));
+    (draw, turn, pitch)
+}
+
 fn closest_on_line(p: Vec3, origin: Vec3, axis: Vec3) -> Vec3 {
     add(origin, scale(axis, dot(sub(p, origin), axis)))
 }
@@ -358,5 +406,19 @@ mod tests {
         let c1 = add(a, quat_rotate(upper, sub(c, a)));
         let c2 = add(b1, quat_rotate(lower, sub(c1, b1)));
         assert!(dist(c2, target) < 1e-6);
+    }
+
+    #[test]
+    fn strap_and_bow_match_the_typescript() {
+        let f = hand_grip_frame(&hand(), 0.03);
+        let r = reverse_frame(&f);
+        assert!(dist(r.y, scale(f.y, -1.0)) < 1e-12 && dist(r.x, f.x) < 1e-12);
+        let mark = GripMark { point: [0.0; 3], axis: [0.0, 1.0, 0.0], edge: [0.0, 0.0, 1.0], thickness: 0.03 };
+        assert_eq!(fit_strap(&f, &mark, [0.2, 0.0, 0.037], [0.0, 0.0, -0.25], [0.0, 1.0, 0.0]), (275.0, true));
+        let (draw, turn, pitch) = bow_draw([0.1, 0.05, -0.7], [0.0, 0.0, -0.15]);
+        assert_eq!(draw, 1.0);
+        assert!((turn + 0.141897).abs() < 1e-5 && (pitch - 0.070593).abs() < 1e-5);
+        assert_eq!(bow_draw([0.0, 0.0, 0.2], [0.0, 0.0, -0.15]).0, 0.0);
+        assert_eq!(bow_draw([0.6, 0.0, -0.4], [0.0, 0.0, -0.15]).0, 0.0);
     }
 }

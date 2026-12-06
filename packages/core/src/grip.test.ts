@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type Vec3, quatAxisAngle } from "./index";
-import { handGripFrame, segmentLineDistance, twoBoneIk, weaponInHand, wrapFinger, wrapThumb } from "./grip";
+import { bowDraw, fitStrap, handGripFrame, reverseFrame, segmentLineDistance, twoBoneIk, weaponInHand, wrapFinger, wrapThumb } from "./grip";
 
 const rot = (q: number[], v: Vec3): Vec3 => {
   const [x, y, z, w] = q;
@@ -83,5 +83,36 @@ describe("grip", () => {
     };
     const sp = side([0.2, 1.4, -0.3]), sb = side(b1);
     expect(sp[0] * sb[0] + sp[1] * sb[1] + sp[2] * sb[2]).toBeGreaterThan(0);
+  });
+
+  it("turns a grip end for end", () => {
+    const f = handGripFrame(hand, 0.03);
+    const r = reverseFrame(f);
+    expect(dist(r.y, [-f.y[0], -f.y[1], -f.y[2]])).toBeLessThan(1e-12);
+    expect(dist(r.x, f.x)).toBeLessThan(1e-12);
+  });
+
+  it("lays a shield's strap toward the elbow, its face to the back of the hand", () => {
+    const f = handGripFrame(hand, 0.03);
+    // The strap 20 cm out along +X of the shield, the face +Z; the elbow behind the wrist, the back of the hand up.
+    const mark = { point: [0, 0, 0] as Vec3, axis: [0, 1, 0] as Vec3, edge: [0, 0, 1] as Vec3, thickness: 0.03 };
+    const fit = fitStrap(f, mark, [0.2, 0, 0.037], [0, 0, -0.25], [0, 1, 0]);
+    const g = fit.reverse ? reverseFrame(f) : f;
+    const { rotation, position } = weaponInHand(g, mark, fit.turn);
+    const s = rot(rotation, [0.2, 0, 0.037]);
+    expect(s[2] + position[2]).toBeLessThan(-0.1); // toward the elbow
+    expect(rot(rotation, [0, 0, 1])[1]).toBeGreaterThan(0.9); // face up, off the back of the hand
+    expect(fit).toEqual({ turn: 275, reverse: true }); // the same in the Rust mirror
+  });
+
+  it("draws a bow's string with a hand behind it and lets go of one in front", () => {
+    const nock: Vec3 = [0, 0, -0.15];
+    const full = bowDraw([0.1, 0.05, -0.7], nock);
+    expect(full.draw).toBe(1);
+    expect(full.turn).toBeCloseTo(-0.141897, 5);
+    expect(full.pitch).toBeCloseTo(0.070593, 5);
+    expect(bowDraw([0, 0, 0.2], nock).draw).toBe(0); // in front of the bow
+    expect(bowDraw([0, 0, -1.2], nock).draw).toBe(0); // further than any draw
+    expect(bowDraw([0.6, 0, -0.4], nock).draw).toBe(0); // off to the side
   });
 });
