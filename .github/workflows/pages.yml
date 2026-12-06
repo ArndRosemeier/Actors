@@ -95,6 +95,19 @@ jobs:
             gh release create "v$version" release/*.tgz release/actors-packs-*.tar.gz \
               --target "$GITHUB_SHA" --title "Actors $version" --notes-file "$notes"
           fi
+      # MetaHuman files for metahuman.html (the MetaHuman creator): Epic MetaHuman content, never in this repo's
+      # git history. They come from PrivateAssets as an archive attached to a release (apps/viewer/metahuman-data.txt
+      # names it); Arnd decided on 2026-12-06 that the site may serve them. Missing archive = the page asks for ?base=.
+      - name: MetaHuman data
+        run: |
+          url=$(head -n1 apps/viewer/metahuman-data.txt)
+          if curl -fsSL "$url" -o "$RUNNER_TEMP/metahuman.tar.gz"; then
+            mkdir -p apps/viewer/dist/metahuman
+            tar -xzf "$RUNNER_TEMP/metahuman.tar.gz" -C apps/viewer/dist/metahuman
+            du -sh apps/viewer/dist/metahuman
+          else
+            echo "::warning::MetaHuman data not found at $url; metahuman.html will need ?base="
+          fi
       - uses: actions/upload-pages-artifact@v3
         with:
           path: apps/viewer/dist

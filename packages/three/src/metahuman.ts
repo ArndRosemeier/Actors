@@ -60,6 +60,17 @@ interface FaceSliderFile extends MetaHumanFaceSlider {
 interface FaceFile {
   groups: { name: string; label: string }[];
   sliders: FaceSliderFile[];
+  population?: FacePopulation;
+}
+
+/**
+ * MetaHuman Creator's own faces in slider space (face.json `population`, optional): per slider the mean, the
+ * linear trend per unit of Masculine/Feminine, and the residual faces (one row per source face) to sample from.
+ */
+export interface FacePopulation {
+  mean: number[];
+  masculine: number[];
+  residuals: number[][];
 }
 
 export interface MetaHumanHair {
@@ -201,12 +212,18 @@ export class MetaHumanSet {
   }
 
   /**
-   * A random face: every slider drawn from a normal distribution (`spread` standard deviations, clamped to ±4;
-   * MetaHuman Creator's presets sit at about 1.1 to 2.6 rms). `random` is a [0, 1) source (default Math.random),
-   * so a seeded one gives the same face again.
+   * A random face. With the set's face population (face.json `population`) it is a plausible face of MetaHuman's
+   * own kind: the mean face, moved by the population's trend for `masculine` (the body's Masculine/Feminine
+   * value: negative = masculine; default 0), plus a random mix of the population's faces, so regions that go
+   * together (a wide jaw with a strong chin) stay together. `spread` scales that mix (1 = as varied as
+   * MetaHuman's presets) and adds a little independent variation (0.3 × spread per slider). Without a
+   * population every slider is drawn on its own (normal, `spread` standard deviations). Values are clamped to ±4.
+   * `random` is a [0, 1) source (default Math.random), so a seeded one gives the same face again.
    */
-  randomFace(spread = 1.1, random: () => number = Math.random): Record<string, number> {
-    return randomSliders(this.faceSliders, spread, random);
+  randomFace(spread = 1, random: () => number = Math.random, masculine = 0): Record<string, number> {
+    const pop = this.faceFile?.population;
+    if (!pop || pop.mean.length !== this.faceSliders.length) return randomSliders(this.faceSliders, spread * 1.1, random);
+    return populationFace(this.faceSliders, pop, spread, random, masculine);
   }
 
   /**
@@ -385,12 +402,43 @@ export function skinPixels(detail: ArrayLike<number>, width: number, height: num
   return out;
 }
 
+/** A standard normal draw from a [0, 1) source (Box-Muller). */
+function gauss(random: () => number): number {
+  return Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
+}
+
+/**
+ * A face from a population (MetaHumanSet.randomFace): mean + masculine·trend + Σ a_i·residual_i with
+ * a_i ~ N(0, spread/√(n−1)), plus 0.3·spread of independent noise per slider; clamped to ±4, rounded to 0.01.
+ */
+export function populationFace(
+  sliders: readonly { name: string }[],
+  pop: FacePopulation,
+  spread: number,
+  random: () => number,
+  masculine = 0,
+): Record<string, number> {
+  const k = sliders.length;
+  const v = pop.mean.map((m, i) => m + masculine * pop.masculine[i]);
+  const n = pop.residuals.length;
+  const s = spread / Math.sqrt(Math.max(1, n - 1));
+  for (const row of pop.residuals) {
+    const a = gauss(random) * s;
+    for (let i = 0; i < k; i++) v[i] += a * row[i];
+  }
+  const out: Record<string, number> = {};
+  sliders.forEach((sl, i) => {
+    const x = v[i] + gauss(random) * 0.3 * spread;
+    out[sl.name] = Math.round(Math.max(-4, Math.min(4, x)) * 100) / 100;
+  });
+  return out;
+}
+
 /** Random slider values: normal with `spread` standard deviations, clamped to ±4, rounded to 0.01. */
 export function randomSliders(sliders: readonly { name: string }[], spread: number, random: () => number): Record<string, number> {
   const out: Record<string, number> = {};
   for (const s of sliders) {
-    const g = Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
-    out[s.name] = Math.round(Math.max(-4, Math.min(4, g * spread)) * 100) / 100;
+    out[s.name] = Math.round(Math.max(-4, Math.min(4, gauss(random) * spread)) * 100) / 100;
   }
   return out;
 }
