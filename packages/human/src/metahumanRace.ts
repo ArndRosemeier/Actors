@@ -8,6 +8,7 @@
  */
 import { BONE_GROUPS, type BoneGroup, type FaceFeatures, MAX_HEAD_SCALE, RACES, RACE_STYLES, type RGB, type RaceId, type RaceStyle, type Weighted, type PupilShape, type SkinPattern } from "./races";
 import { type RaceSettings, raceScale, sanitizeRace } from "./raceshape";
+import type { PartsConfig } from "./parts";
 
 /** Same shape as @actors/three MetaHumanRace (this package does not depend on three). */
 export interface MetaHumanRaceShape {
@@ -190,6 +191,11 @@ export interface MetaHumanRaceLook {
   hairStyle: string;
   beardStyle: string;
   browStyle: string;
+  /**
+   * Horns, tusks, a tail, leaf hair or a crest for `buildParts` (MetaHuman.setParts); beards are MetaHuman grooms,
+   * so `beard` is "none". null = the people has none.
+   */
+  parts: PartsConfig | null;
 }
 
 const hexRgb = (h: string): RGB => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255) as RGB;
@@ -259,15 +265,35 @@ export function randomMetaHumanRaceLook(r: Partial<RaceSettings>, random: () => 
     kind === "none"
       ? null
       : { kind, strength: u(ps.patternStrength), colour: hex(accent), glow: kind === "veins" ? 0.6 + glow * 0.6 : kind === "crystals" ? 0.4 : 0, seed: Math.floor(random() * 1000) };
+  // add-ons: horns, tusks, a tail; leaf hair and crests are hair styles of their peoples
+  const hornSide = style(from()), tuskSide = style(from()), tailSide = style(from());
+  const horns = pick(hornSide.horns, random);
+  const tusks = random() < tuskSide.tuskChance ? u(tuskSide.tusks) : 0;
+  const tail = pick(tailSide.tail, random);
+  const hairStyle = pick(isWoman ? hs.hairStylesFemale : hs.hairStylesMale, random);
+  const parts: PartsConfig = {
+    seed: random(),
+    scale: raceScale(s),
+    horns,
+    hornSize: horns === "none" ? 0 : u(hornSide.hornSize),
+    hornColor: horns === "none" ? [0.78, 0.74, 0.64] : pick(hornSide.hornColors, random),
+    tusks,
+    tail,
+    tailLength: tail === "none" ? 0 : u(tailSide.tailLength),
+    beard: "none",
+    hair: hairStyle === "leaves" ? "leaves" : hairStyle === "crest" ? "crest" : "none",
+  };
+  const anyPart = horns !== "none" || tusks > 0.05 || tail !== "none" || parts.hair !== "none";
   return {
     woman: isWoman,
     body,
     skin: { ...skin, pattern },
+    parts: anyPart ? parts : null,
     hair,
     grey,
     beard,
     eyes: { colour: hex(jitter(pick(es.eyes, random), 0.05, random)), glow, pupil: pick(es.pupil, random) },
-    hairStyle: pick(isWoman ? hs.hairStylesFemale : hs.hairStylesMale, random),
+    hairStyle,
     beardStyle: pick(hs.beardStyles, random),
     browStyle: pick(hs.browStyles, random),
   };

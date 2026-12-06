@@ -5,7 +5,7 @@
 // ?base=<url of a served PrivateAssets metahuman/ folder> (e.g. `npx http-server <PrivateAssets>/metahuman --cors -p 8090`).
 import { ActorRuntime, ClipLibraryClips } from "@actors/core";
 import { CharacterStage } from "@actors/generator";
-import { RACES, RACE_IDS, type RaceId, type RaceSettings, metaHumanRace, randomMetaHumanRaceLook } from "@actors/human";
+import { type PartsConfig, RACES, RACE_IDS, type RaceId, type RaceSettings, buildParts, metaHumanRace, randomMetaHumanRaceLook } from "@actors/human";
 import { METAHUMAN_PUPILS, MetaHuman, MetaHumanSet, type MetaHumanHair, type MetaHumanHairKind, type MetaHumanPupil, type MetaHumanSpec, SKIN_PATTERNS, type SkinPatternId, hairFromColour } from "@actors/three";
 
 const params = new URLSearchParams(location.search);
@@ -70,7 +70,7 @@ async function start(baseUrl: string): Promise<void> {
   // the people (race, or two for a crossblood) of "(create)" characters; ?race=elf starts with one
   const startRace = params.get("race") as RaceId | null;
   let people: RaceSettings = { race: startRace && RACE_IDS.includes(startRace) ? startRace : "human", race2: null, mix: 0.5, size: 0.5 };
-  let spec: MetaHumanSpec = randomSpec(set, false, people);
+  let spec: Spec = randomSpec(set, false, people);
   let clipName = params.get("clip") ?? (clips.includes("idle") ? "idle" : clips[0]);
   let current: MetaHuman | undefined;
   let remove: (() => void) | undefined;
@@ -86,6 +86,7 @@ async function start(baseUrl: string): Promise<void> {
     status("loading " + id + "...");
     const mh = id === CREATE ? await MetaHuman.create(set, { ...spec, outfit }) : await MetaHuman.load(set, id);
     if (t !== ticket) return mh.dispose();
+    if (id === CREATE) setParts(mh, spec);
     remove?.();
     current?.dispose();
     current = mh;
@@ -158,7 +159,7 @@ async function start(baseUrl: string): Promise<void> {
     // Save / load: a character is its parameters (mh.spec); create(set, spec) makes it again.
     panel.querySelector<HTMLButtonElement>("[data-save]")?.addEventListener("click", () => {
       if (!mh) return;
-      const blob = new Blob([JSON.stringify({ metahuman: 1, ...mh.spec, people, wear: mh.garments }, null, 1)], { type: "application/json" });
+      const blob = new Blob([JSON.stringify({ metahuman: 1, ...mh.spec, parts: spec.parts, leafColour: spec.leafColour, people, wear: mh.garments }, null, 1)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = "metahuman-character.json";
@@ -172,7 +173,7 @@ async function start(baseUrl: string): Promise<void> {
         const file = loadFile.files?.[0];
         if (!file) return;
         try {
-          const { metahuman: _v, wear, people: savedPeople, ...saved } = JSON.parse(await file.text()) as MetaHumanSpec & { metahuman?: number; wear?: string[]; people?: RaceSettings };
+          const { metahuman: _v, wear, people: savedPeople, ...saved } = JSON.parse(await file.text()) as Spec & { metahuman?: number; wear?: string[]; people?: RaceSettings };
           spec = saved;
           people = savedPeople ?? { race: "human", race2: null, mix: 0.5, size: 0.5 };
           outfit = saved.outfit !== false;
@@ -481,6 +482,17 @@ const FLATTERING = {
   mustaches: ["Mustache_S_Full", "Mustache_L_Full"],
 };
 
+/** A character of the creator: MetaHuman's parameters plus the people's generated parts (horns, tusks, tail, leaves, crest). */
+type Spec = MetaHumanSpec & { parts?: PartsConfig | null; leafColour?: string };
+
+/** Horns, tusks, tails, leaf hair and crests from @actors/human's part builder; leaves in the hair colour. */
+function setParts(mh: MetaHuman, spec: Spec): void {
+  const config = spec.parts;
+  if (!config) return mh.setParts(null);
+  const leaf = spec.leafColour ? ([1, 3, 5].map((i) => parseInt(spec.leafColour!.slice(i, i + 2), 16) / 255) as [number, number, number]) : undefined;
+  mh.setParts((body) => buildParts(body, config).map((p) => (p.kind === "leaf" && leaf ? { ...p, color: leaf } : p)));
+}
+
 /** The races' hair styles (@actors/human races) in MetaHuman Creator's groom library; none = bald. */
 const RACE_GROOMS: Record<string, string[]> = {
   short: ["Hair_S_Casual", "Hair_S_Clean", "Hair_S_SideSweptFringe"],
@@ -500,7 +512,7 @@ const RACE_GROOMS: Record<string, string[]> = {
   mohawk: ["Hair_M_Mohawk"],
   tonsure: ["Hair_S_HairLoss"],
   wild: ["Hair_L_MessyClumps", "Hair_S_Messy"],
-  leaves: ["Hair_L_MessyClumps"], // until sylvans get leaf hair: a messy mane in leaf colours
+  // leaves and crest: generated parts (buildParts), no groom
 };
 const RACE_BEARDS: Record<string, [MetaHumanHairKind, string[]]> = {
   stubble: ["beard", ["Beard_S_Uneven"]],
@@ -527,7 +539,7 @@ const RACE_BROWS: Record<string, string[]> = {
  * A random character of a people (not plain human): the race's build, skin, hair and eye distributions
  * (@actors/human randomMetaHumanRaceLook) on a good-looking face, with the race's shape (metaHumanRace).
  */
-function randomRaceSpec(set: MetaHumanSet, people: RaceSettings, asym: boolean): MetaHumanSpec {
+function randomRaceSpec(set: MetaHumanSet, people: RaceSettings, asym: boolean): Spec {
   const r = Math.random;
   const pick = <T>(a: T[]): T | undefined => a[Math.floor(r() * a.length)];
   const look = randomMetaHumanRaceLook(people, r);
@@ -557,6 +569,8 @@ function randomRaceSpec(set: MetaHumanSet, people: RaceSettings, asym: boolean):
     eyes: { iris: pick(set.eyeLibrary)?.id, colour: look.eyes.colour, glow: look.eyes.glow, pupil: look.eyes.pupil },
     skin: smooth.length ? { texture: pick(smooth)!.id, ...look.skin } : undefined,
     race: metaHumanRace(people, look.woman),
+    parts: look.parts,
+    leafColour: look.hair,
   };
 }
 
@@ -565,7 +579,7 @@ function randomRaceSpec(set: MetaHumanSet, people: RaceSettings, asym: boolean):
  * clearly a man or a woman, fit, well-proportioned (legs a little long), smooth skin, natural hair colour. Players
  * who want a plain, odd or old character have the sliders.
  */
-function randomSpec(set: MetaHumanSet, asym = false, people?: RaceSettings): MetaHumanSpec {
+function randomSpec(set: MetaHumanSet, asym = false, people?: RaceSettings): Spec {
   if (people && (people.race !== "human" || people.race2)) return randomRaceSpec(set, people, asym);
   const r = Math.random;
   const pick = <T>(a: T[]): T | undefined => a[Math.floor(r() * a.length)];

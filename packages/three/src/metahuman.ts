@@ -10,8 +10,9 @@
 // MetaHumans share) through `Retargeter`, on a fitted skeleton built from the MetaHuman bones.
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { type ActorRuntime, type Clip, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, computeNormals, createPose, fitProxy, proxySkin, quatFromTo } from "@actors/core";
+import { type ActorRuntime, type Clip, type PartMesh, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, computeNormals, createPose, fitProxy, proxySkin, quatFromTo } from "@actors/core";
 import { clothLayerDepths, createClothMaterial, setClothLayerDepth } from "./materials";
+import { createPartGeometry, createPartMaterial } from "./parts";
 import { MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders";
 import { RayTargets, TriangleGrid, coveredVertices } from "./coverage";
 import { type ShellCache, type ShellGarment, type ShellInput, type ShellUnder, type VertexAffine, bindShells, bodySurface, boneDualQuats, boundAffine, dqsAffine, jointAffines, lbsAffine, legHold, legShare, poseShells, seamWeld, vertexNeighbours } from "./shells";
@@ -1417,6 +1418,7 @@ export class MetaHuman {
     for (const [b, m] of newModel) this.restModel.set(b, m);
     for (const b of this.bones.values()) this.jointRest.get(b.name)!.setFromMatrixPosition(this.restModel.get(b)!);
     this.fitWorn();
+    this.buildParts();
     this.rebind();
     this.shapeCards(this.cards);
     this.placeCards();
@@ -1522,6 +1524,173 @@ export class MetaHuman {
     for (const b of bones) newModel.get(b)!.setPosition(...map.joint(at.get(b)!));
     this.raceMap = map;
     this.raceFaceEdit = { regions, mask, frames };
+  }
+
+  // ------------------------------------------------------------------ parts
+  private partsBuilder?: (body: MetaHumanPartsBody) => PartMesh[];
+  private readonly partMeshes: THREE.SkinnedMesh[] = [];
+  private partSkeleton?: THREE.Skeleton;
+  private partBones: THREE.Bone[] = [];
+
+  /**
+   * Generated add-ons (horns, tusks, tails, leaf hair, crests): `build` makes them from the shaped body, e.g.
+   * `mh.setParts((body) => buildParts(body, config))` with `@actors/human`'s builder, the same as the generated
+   * humans use. It runs again whenever the shape changes (setBody, setFace, setRace). null removes them.
+   */
+  setParts(build: ((body: MetaHumanPartsBody) => PartMesh[]) | null): void {
+    this.partsBuilder = build ?? undefined;
+    this.buildParts();
+    this.rebind();
+  }
+
+  /** The add-on meshes (by name: horns, tusks, tail, leaves, crest). */
+  get parts(): ReadonlyMap<string, THREE.SkinnedMesh> {
+    return new Map(this.partMeshes.map((m) => [m.name, m]));
+  }
+
+  /**
+   * The shaped rest body as the part builders want it (model space, +Z forward, +X the character's left): head
+   * and body skin merged, skinned to the joints by name (the face's FACIAL_ joints count as the head), eye centres,
+   * the middle between the ears and the upper lip.
+   */
+  partsBody(): MetaHumanPartsBody | null {
+    const skins = this.deformables.filter((d) => /^(head|skin_body)$/.test((d.mesh.material as THREE.Material).name));
+    if (!skins.length) return null;
+    const bones = [...this.bones.values()];
+    const names = bones.map((b) => b.name);
+    const at = new Map(names.map((n, i) => [n, i]));
+    const headIndex = at.get("head") ?? 0;
+    const heads = bones.map((b) => new THREE.Vector3().setFromMatrixPosition(this.restModel.get(b)!).toArray() as Vec3);
+    const n = skins.reduce((k, d) => k + d.mesh.geometry.getAttribute("position").count, 0);
+    const positions = new Float32Array(n * 3), normals = new Float32Array(n * 3), uvs = new Float32Array(n * 2);
+    const joints = new Uint16Array(n * 4), weights = new Float32Array(n * 4);
+    const tris: number[] = [];
+    const v = new THREE.Vector3();
+    const mouth = this.set.regionMask("mouth"), ears = this.set.regionMask("ears");
+    const ear = [new THREE.Vector3(), new THREE.Vector3()], earN = [0, 0];
+    let lipFront = -Infinity;
+    const lips: number[] = [];
+    let base = 0;
+    for (const def of skins) {
+      const g = def.mesh.geometry;
+      const pos = g.getAttribute("position") as THREE.BufferAttribute, nrm = g.getAttribute("normal") as THREE.BufferAttribute;
+      const uv = g.getAttribute("uv") as THREE.BufferAttribute | undefined;
+      const si = g.getAttribute("skinIndex") as THREE.BufferAttribute, sw = g.getAttribute("skinWeight") as THREE.BufferAttribute;
+      const sk = (def.mesh as THREE.SkinnedMesh).skeleton;
+      const toJoint = sk.bones.map((b) => (b.name.startsWith("FACIAL_") ? headIndex : (at.get(b.name) ?? headIndex)));
+      const nm = new THREE.Matrix3().getNormalMatrix(def.toModel);
+      const face = def.part === "face" && (def.mesh.material as THREE.Material).name === "head";
+      for (let i = 0; i < pos.count; i++) {
+        const k = base + i;
+        v.fromBufferAttribute(pos, i).applyMatrix4(def.toModel).toArray(positions, k * 3);
+        v.fromBufferAttribute(nrm, i).applyMatrix3(nm).normalize().toArray(normals, k * 3);
+        if (uv) { uvs[k * 2] = uv.getX(i); uvs[k * 2 + 1] = uv.getY(i); }
+        // up to 4 influences, the FACIAL_ joints merged into the head
+        const w = new Map<number, number>();
+        for (let c = 0; c < 4; c++) {
+          const wt = sw.getComponent(i, c);
+          if (wt > 0) w.set(toJoint[si.getComponent(i, c)], (w.get(toJoint[si.getComponent(i, c)]) ?? 0) + wt);
+        }
+        [...w].sort((a, b) => b[1] - a[1]).slice(0, 4).forEach(([j, wt], c) => { joints[k * 4 + c] = j; weights[k * 4 + c] = wt; });
+        if (face && def.geo.length) {
+          const x = positions[k * 3], y = positions[k * 3 + 1], z = positions[k * 3 + 2];
+          const e = ears?.[def.geo[i]] ?? 0;
+          if (e > 0.5) { ear[x >= 0 ? 0 : 1].add(new THREE.Vector3(x, y, z)); earN[x >= 0 ? 0 : 1]++; }
+          if ((mouth?.[def.geo[i]] ?? 0) > 0.5 && Math.abs(x) < 0.025) { lips.push(k); lipFront = Math.max(lipFront, z); }
+        }
+      }
+      const index = g.index!;
+      for (let i = 0; i < index.count; i++) tris.push(base + index.getX(i));
+      base += pos.count;
+    }
+    // eye centres: the eyeballs' mean, per side
+    const eye = [new THREE.Vector3(), new THREE.Vector3()], eyeN = [0, 0];
+    for (const def of this.deformables) {
+      const mats = (Array.isArray(def.mesh.material) ? def.mesh.material : [def.mesh.material]) as THREE.Material[];
+      if (!mats.some((m) => m.name === "eyeL" || m.name === "eyeR")) continue;
+      const pos = def.mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(def.toModel);
+        eye[v.x >= 0 ? 0 : 1].add(v);
+        eyeN[v.x >= 0 ? 0 : 1]++;
+      }
+    }
+    if (!eyeN[0] || !eyeN[1]) return null;
+    const eL = eye[0].divideScalar(eyeN[0]), eR = eye[1].divideScalar(eyeN[1]);
+    const headJ = new THREE.Vector3(...heads[headIndex]);
+    const earMid = earN[0] && earN[1] ? ear[0].divideScalar(earN[0]).add(ear[1].divideScalar(earN[1])).multiplyScalar(0.5) : headJ.clone().add(new THREE.Vector3(0, 0.06, 0));
+    // the upper lip: the front of the lips at the midline (their middle is about the seam), a little above it
+    const front = lips.filter((k) => positions[k * 3 + 2] > lipFront - 0.012);
+    const mouthAt = front.length
+      ? front.reduce((s, k) => s.add(new THREE.Vector3().fromArray(positions, k * 3)), new THREE.Vector3()).divideScalar(front.length).add(new THREE.Vector3(0, 0.004, 0))
+      : eL.clone().add(eR).multiplyScalar(0.5).add(new THREE.Vector3(0, -0.07, 0.01));
+    return {
+      positions, normals, uvs, joints, weights,
+      triangles: Uint32Array.from(tris),
+      isBody: new Uint8Array(n).fill(1),
+      skeleton: { names, heads },
+      eyes: [eL.toArray() as Vec3, eR.toArray() as Vec3],
+      earMid: earMid.toArray() as Vec3,
+      mouth: mouthAt.toArray() as Vec3,
+    };
+  }
+
+  /** (Re)builds the add-on meshes from the current shape; the caller rebinds. */
+  private buildParts(): void {
+    for (const m of this.partMeshes) {
+      m.removeFromParent();
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
+    this.partMeshes.length = 0;
+    for (const b of this.partBones) b.removeFromParent();
+    this.partBones = [];
+    if (this.partSkeleton) this.skeletons.splice(this.skeletons.indexOf(this.partSkeleton), 1);
+    this.partSkeleton = undefined;
+    const body = this.partsBuilder && this.partsBody();
+    if (!body) return;
+    const parts = this.partsBuilder!(body);
+    if (!parts.length) return;
+    // the skeleton: every joint by name, then the parts' own bones (a tail's chain), placed on the rest pose
+    const bones = body.skeleton.names.map((name) => this.bones.get(name)!);
+    const model = new Map<THREE.Bone, THREE.Matrix4>();
+    for (const part of parts)
+      for (const pb of part.bones ?? []) {
+        const parent = this.bones.get(pb.parent) ?? this.partBones.find((b) => b.name === pb.parent);
+        if (!parent) throw new Error(`Part ${part.name}: unknown parent bone ${pb.parent}`);
+        const bone = new THREE.Bone();
+        bone.name = pb.name;
+        const pm = model.get(parent) ?? this.restModel.get(parent)!;
+        const m = new THREE.Matrix4().makeTranslation(...pb.head);
+        pm.clone().invert().multiply(m).decompose(bone.position, bone.quaternion, bone.scale);
+        model.set(bone, m);
+        parent.add(bone);
+        this.partBones.push(bone);
+      }
+    this.partSkeleton = new THREE.Skeleton([...bones, ...this.partBones]);
+    this.skeletons.push(this.partSkeleton);
+    const neck = this.patternUniforms.uSkinRef.value;
+    for (const part of parts) {
+      const g = createPartGeometry(part);
+      let material: THREE.Material;
+      if (part.kind === "skin" || part.kind === "fin") {
+        // skin-like parts (a tail, a crest): the skin's colour at the neck and its pattern
+        const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(neck.x, neck.y, neck.z), roughness: 0.6, side: part.kind === "fin" ? THREE.DoubleSide : THREE.FrontSide });
+        mat.name = "skin_part";
+        skinShader(mat, g, this.patternUniforms);
+        const pp = g.getAttribute("patternPos") as THREE.BufferAttribute;
+        for (let i = 0; i < part.positions.length; i += 3) pp.setXYZ(i / 3, part.positions[i], part.positions[i + 1], -part.positions[i + 2]);
+        material = mat;
+      } else material = createPartMaterial(part, undefined as never);
+      const mesh = new THREE.SkinnedMesh(g, material);
+      mesh.name = part.name;
+      mesh.userData.partKind = part.kind;
+      mesh.castShadow = mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      this.object.add(mesh);
+      mesh.bind(this.partSkeleton, mesh.matrixWorld);
+      this.partMeshes.push(mesh);
+    }
   }
 
   /**
@@ -2322,6 +2491,21 @@ function skinShader(mat: THREE.MeshStandardMaterial, g: THREE.BufferGeometry, pa
     if (head) sh.uniforms.scalpColour = scalp;
   };
   mat.customProgramCacheKey = () => (head ? "metahuman-head" : "metahuman-skin");
+}
+
+/** The shaped body for the part builders (`@actors/human` PartsBody): see MetaHuman.partsBody. */
+export interface MetaHumanPartsBody {
+  positions: Float32Array;
+  normals: Float32Array;
+  triangles: Uint32Array;
+  joints: Uint16Array;
+  weights: Float32Array;
+  uvs: Float32Array;
+  isBody: Uint8Array;
+  skeleton: { names: string[]; heads: Vec3[] };
+  eyes: [Vec3, Vec3];
+  earMid: Vec3;
+  mouth: Vec3;
 }
 
 /** Uniforms of the skin pattern, shared by a character's head and body (racepatterns.ts GLSL_PATTERN). */
