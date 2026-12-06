@@ -24,6 +24,16 @@ const MAIN_RANGE: Record<string, { min: number; max: number }> = {
   Fat: { min: -2, max: 2 },
   Muscularity: { min: -2, max: 2 },
 };
+// Simple mode (the default): the body controls players care about, with plain names.
+const SIMPLE_BODY: [string, string][] = [
+  ["Height", "Height"],
+  ["Inseam", "Leg length"],
+  ["Masculine/Feminine", "Feminine"],
+  ["Fat", "Weight"],
+  ["Muscularity", "Muscle"],
+  ["Across Shoulder", "Shoulders"],
+  ["Hip", "Hips"],
+];
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
 void (async () => {
@@ -55,6 +65,8 @@ async function start(baseUrl: string): Promise<void> {
   let outfit = params.get("outfit") !== "0";
   // symmetric by default: the left/right sliders show (and random characters use them) only when this is on
   let asymmetry = false;
+  // simple sliders (things players care about, each moving many of MetaHuman's own) or every control
+  let simple = params.get("simple") !== "0";
 
   async function show(): Promise<void> {
     const t = ++ticket;
@@ -91,7 +103,8 @@ async function start(baseUrl: string): Promise<void> {
       <p class="note" data-status></p>
       <h2>Character</h2>
       <select data-character>${choices.map((c) => `<option ${c === id ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
-      ${id === CREATE ? `<div class="mh-row"><button data-random>Random character</button> <button data-save title="Download this character's parameters as JSON">Save</button> <button data-load title="Load a saved character (.json)">Load</button><input type="file" accept=".json,application/json" data-load-file hidden></div>` : ""}
+      ${id === CREATE ? `<div class="mh-row"><button data-random title="A random, well-proportioned, good-looking character">Random character</button> <button data-save title="Download this character's parameters as JSON">Save</button> <button data-load title="Load a saved character (.json)">Load</button><input type="file" accept=".json,application/json" data-load-file hidden></div>` : ""}
+      <label class="mh-check" title="On: a few sliders for what players care about (eye size, jaw width, weight, ...), each moving many of MetaHuman's own controls. Off: every MetaHuman control."><input type="checkbox" data-simple ${simple ? "checked" : ""}> Simple sliders</label>
       <h2>Motion</h2>
       <select data-clip><option value="">(rest pose)</option>${clips.map((c) => `<option ${c === clipName ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
       ${wardrobeSection(mh)}
@@ -99,11 +112,11 @@ async function start(baseUrl: string): Promise<void> {
       ${faceSection(mh)}
       ${id === CREATE ? lookSection(mh) : ""}
       <h2>Body <button data-reset style="float:right;font-size:11px;padding:1px 7px">reset</button></h2>
-      ${(mh?.controls ?? []).filter((c) => MAIN_BODY.includes(c.name)).map(bodySlider).join("")}
+      ${simple ? simpleBody(mh) : `${(mh?.controls ?? []).filter((c) => MAIN_BODY.includes(c.name)).map((c) => bodySlider(c)).join("")}
       <details data-group="measurements" ${panel.querySelector("details[data-group=measurements][open]") ? "open" : ""}><summary>Measurements</summary>
       <p class="note">MetaHuman Creator's measurements. Each one also brings the proportions that usually come with it, so the other numbers here don't follow: change one or two, not all.</p>
-      ${(mh?.controls ?? []).filter((c) => !MAIN_BODY.includes(c.name)).map(bodySlider).join("")}
-      </details>`;
+      ${(mh?.controls ?? []).filter((c) => !MAIN_BODY.includes(c.name)).map((c) => bodySlider(c)).join("")}
+      </details>`}`;
     panel.querySelector<HTMLSelectElement>("[data-character]")!.onchange = (e) => {
       id = (e.target as HTMLSelectElement).value;
       const url = new URL(location.href);
@@ -159,7 +172,7 @@ async function start(baseUrl: string): Promise<void> {
         e.preventDefault(); // inside <summary>: don't fold
         if (!mh) return;
         const group = b.dataset.faceGroupRandom!;
-        const face = set.randomFace(1, Math.random, mh.body["Masculine/Feminine"] ?? 0, asymmetry ? 0.25 : 0);
+        const face = randomFace(mh);
         mh.setFace(Object.fromEntries(set.faceSliders.filter((f) => f.group === group).map((f) => [f.name, face[f.name]])));
         render();
       }),
@@ -205,8 +218,26 @@ async function start(baseUrl: string): Promise<void> {
     if (irisColour && irisOn) irisColour.oninput = irisOn.onchange = () => void mh?.setEyes({ colour: irisOn.checked ? irisColour.value : null });
     panel.querySelector<HTMLButtonElement>("[data-face-random]")?.addEventListener("click", () => {
       if (!mh) return;
-      mh.setFace(set.randomFace(1, Math.random, mh.body["Masculine/Feminine"] ?? 0, asymmetry ? 0.25 : 0));
+      mh.setFace(randomFace(mh));
       render();
+    });
+    const simpleBox = panel.querySelector<HTMLInputElement>("[data-simple]");
+    if (simpleBox)
+      simpleBox.onchange = () => {
+        simple = simpleBox.checked;
+        render();
+      };
+    panel.querySelectorAll<HTMLInputElement>("[data-simple-face]").forEach((input) => {
+      input.oninput = () => {
+        const v = Number(input.value);
+        (input.nextElementSibling as HTMLElement).textContent = pct(v);
+        cancelAnimationFrame(pending);
+        pending = requestAnimationFrame(() => {
+          if (!mh) return;
+          const face = { ...mh.look.face, ...mh.face };
+          mh.setFace(set.withSimple(face, { [input.dataset.simpleFace!]: v }));
+        });
+      };
     });
     const asymBox = panel.querySelector<HTMLInputElement>("[data-asymmetry]");
     if (asymBox)
@@ -239,12 +270,29 @@ async function start(baseUrl: string): Promise<void> {
     });
   }
 
+  /** A face that looks well (the creator's random), with left/right differences when Asymmetry is on. */
+  function randomFace(mh: MetaHuman): Record<string, number> {
+    const face = set.attractiveFace(Math.random, mh.body["Masculine/Feminine"] ?? 0);
+    if (!asymmetry) return face;
+    const lr = set.randomFace(1, Math.random, 0, 0.25);
+    for (const f of set.faceSliders) if (f.kind === "asym") face[f.name] = lr[f.name];
+    return face;
+  }
+
+  /** Simple mode's body: the controls players care about, with plain names. */
+  function simpleBody(mh: MetaHuman | undefined): string {
+    const byName = new Map((mh?.controls ?? []).map((c) => [c.name, c]));
+    return SIMPLE_BODY.map(([name, label]) => byName.get(name) && bodySlider(byName.get(name)!, label))
+      .filter(Boolean)
+      .join("");
+  }
+
   /** One body control slider over where people are (MetaHumanSet.bodyRanges; the main four symmetric). */
-  function bodySlider(c: MetaHuman["controls"][number]): string {
+  function bodySlider(c: MetaHuman["controls"][number], name?: string): string {
     const r = MAIN_RANGE[c.name] ?? ranges[c.name] ?? c;
     const min = Math.min(r.min, c.value), max = Math.max(r.max, c.value);
     const step = c.max - c.min > 10 ? 0.5 : 0.05;
-    const label = c.name === "Inseam" ? "Leg length" : c.name;
+    const label = name ?? (c.name === "Inseam" ? "Leg length" : c.name);
     return `<label title="${esc(c.name)}: ${min.toFixed(1)} … ${max.toFixed(1)} (MetaHuman allows ${c.min} … ${c.max}; this character: ${c.own})"><span>${esc(label)}</span>
       <input type="range" min="${min}" max="${max}" step="${step}" value="${c.value}" data-control="${esc(c.name)}"><span>${c.value.toFixed(step < 0.1 ? 2 : 1)}</span></label>`;
   }
@@ -297,6 +345,21 @@ async function start(baseUrl: string): Promise<void> {
   function faceSection(mh: MetaHuman | undefined): string {
     if (!mh || !set.faceSliders.length) return "";
     const open = new Set([...panel.querySelectorAll<HTMLDetailsElement>("details[data-group][open]")].map((d) => d.dataset.group));
+    const head = `<h2>Face <span style="float:right"><button data-face-random title="A random, good-looking face" style="font-size:11px;padding:1px 7px">random</button> <button data-face-reset style="font-size:11px;padding:1px 7px">reset</button></span></h2>`;
+    if (simple && set.simpleSliders.length) {
+      const values = set.simpleValues({ ...mh.look.face, ...mh.face });
+      const groups = [...new Set(set.simpleSliders.map((s) => s.group))];
+      const first = !panel.querySelector("details[data-group^='simple:']");
+      return head + groups
+        .map((g, i) => `<details data-group="simple:${esc(g)}" ${open.has("simple:" + g) || (first && i === 0) ? "open" : ""}><summary>${esc(g)}</summary>${set.simpleSliders
+          .filter((s) => s.group === g)
+          .map((s) => {
+            const v = values[s.name] ?? 0;
+            return `<label title="${esc(s.label)}: 0 = an average face, ±100 = the far ends of real faces"><span>${esc(s.label)}</span><input type="range" min="${Math.min(-1, v)}" max="${Math.max(1, v)}" step="0.01" value="${v}" data-simple-face="${esc(s.name)}"><span>${pct(v)}</span></label>`;
+          })
+          .join("")}</details>`)
+        .join("");
+    }
     const groups = set.faceGroups
       .map((g) => {
         const sliders = set.faceSliders.filter((f) => f.group === g.name && (asymmetry || f.kind !== "asym"));
@@ -313,50 +376,79 @@ async function start(baseUrl: string): Promise<void> {
     const asymToggle = set.hasAsymmetry
       ? `<label class="mh-check" title="Left/right sliders (L/R): + moves the character's left side as the slider does and the right side the other way. Off: the face stays symmetric (they go to 0)."><input type="checkbox" data-asymmetry ${asymmetry ? "checked" : ""}> Asymmetry</label>`
       : "";
-    return `${asymToggle}<h2>Face <span style="float:right"><button data-face-random style="font-size:11px;padding:1px 7px">random</button> <button data-face-reset style="font-size:11px;padding:1px 7px">reset</button></span></h2>${groups}`;
+    return `${asymToggle}${head}${groups}`;
   }
 
   render();
   await show();
 }
 
+const pct = (v: number) => `${v > 0 ? "+" : ""}${Math.round(v * 100)}`;
+
 function hairColour(mh: MetaHuman): Pick<MetaHumanHair, "melanin" | "redness" | "white" | "roughness"> {
   const h = mh.hair.hair ?? mh.hair.eyebrows ?? { melanin: 0.6, redness: 0.25, white: 0, roughness: 0.4 };
   return { melanin: h.melanin, redness: h.redness, white: h.white, roughness: h.roughness };
 }
 
-/** A random character: face, a few body proportions, skin, hair from the library and its colour, eyes. */
+/** Grooms for random characters (MetaHuman Creator's library names). */
+const FLATTERING = {
+  hairWomen: ["Hair_L_AfroCurly", "Hair_L_Straight", "Hair_L_StraightBangs", "Hair_M_BobBangs", "Hair_M_BobCurly", "Hair_M_BobSlick", "Hair_M_BobStraight", "Hair_M_Layered", "Hair_M_SideSweptFringe", "Hair_M_TwistedBraids", "Hair_S_BobLayered", "Hair_S_LowPonytail", "Hair_S_Pixie", "Hair_S_PulledBack", "Hair_S_Updo", "Hair_S_UpdoBraids", "Hair_S_UpdoBuns", "Hair_S_SweptUp", "Hair_S_Coil"],
+  hairMen: ["Hair_S_AfroFade", "Hair_S_BrushCut", "Hair_S_Casual", "Hair_S_Clean", "Hair_S_CurlyFade", "Hair_S_Messy", "Hair_S_SideSweptFringe", "Hair_S_SlickBack", "Hair_S_Cornrows", "Hair_S_Coil", "Hair_M_Layered", "Hair_M_SideSweptFringe"],
+  browsWomen: ["Eyebrows_M_Fine", "Eyebrows_M_Natural", "Eyebrows_M_SlightArch", "Eyebrows_M_Shaded", "Eyebrows_S_Shaded", "Eyebrows_M_Swept", "Eyebrows_M_Full"],
+  browsMen: ["Eyebrows_M_Dense", "Eyebrows_M_Full", "Eyebrows_M_Natural", "Eyebrows_M_Thick", "Eyebrows_M_FlatThick", "Eyebrows_M_Shaded", "Eyebrows_M_Wide"],
+  beards: ["Beard_S_Full", "Beard_L_Full", "Beard_S_Curly", "Beard_M_Curly", "Goatee_L_Wavy"],
+  mustaches: ["Mustache_S_Full", "Mustache_L_Full"],
+};
+
+/**
+ * A random character that looks well: a face close to the average of MetaHuman's own (MetaHumanSet.attractiveFace),
+ * clearly a man or a woman, fit, well-proportioned (legs a little long), smooth skin, natural hair colour. Players
+ * who want a plain, odd or old character have the sliders.
+ */
 function randomSpec(set: MetaHumanSet, asym = false): MetaHumanSpec {
   const r = Math.random;
   const pick = <T>(a: T[]): T | undefined => a[Math.floor(r() * a.length)];
-  const masc = r() * 3.2 - 1.6; // Masculine/Feminine: negative = masculine
+  const masc = (r() < 0.5 ? -1 : 1) * (0.6 + r() * 1.0); // Masculine/Feminine: negative = masculine
+  const height = 173 - masc * 5 + (r() + r() - 1) * 12;
   // a few controls only: each one brings the proportions that come with it, so setting many at once overshoots
   const body: Record<string, number> = {
     "Masculine/Feminine": masc,
-    Height: 168 + (r() + r() - 1) * 16 - masc * 7,
-    // leg length: MetaHuman's presets have rather short legs (inseam 0.40..0.46 of height); lean longer
-    Inseam: 78 + (r() + r() - 1) * 10,
-    Fat: (r() + r() - 1) * 1.8,
-    Muscularity: (r() + r() - 1) * 1.6,
+    Height: height,
+    // leg length: MetaHuman's presets have rather short legs (inseam 0.40..0.46 of height); slightly long legs look well
+    Inseam: height * (0.465 + r() * 0.03),
+    Fat: -0.8 + r() * 1.1,
+    Muscularity: masc < 0 ? 0.2 + r() * 1.0 : -0.3 + r() * 0.9,
   };
-  // skin tone and hair melanin go together loosely (dark skin rarely has light hair)
+  // skin tone and hair melanin go together loosely (dark skin rarely has light hair); smooth, young skin
   const tone = r();
-  const skin = set.skinLibrary.length ? { texture: pick(set.skinLibrary)!.id, tone, undertone: r() } : undefined;
-  const melanin = Math.min(0.97, Math.max(0.15 + r() * 0.85, tone * 0.9));
-  const colour = { melanin, redness: r() * r() * 0.8, white: r() < 0.2 ? r() * 0.8 : 0, roughness: 0.4 };
-  const groom = (kind: MetaHumanHairKind) => pick(set.hairLibrary.filter((g) => g.kind === kind))?.groom;
+  const smooth = set.skinLibrary.filter((t) => t.wrinkles === undefined || t.wrinkles < 0.35);
+  const skin = smooth.length ? { texture: pick(smooth)!.id, tone, undertone: r() } : undefined;
+  const melanin = Math.min(0.97, Math.max(0.15 + r() * 0.85, 0.3 + tone * 0.65));
+  const colour = { melanin, redness: r() * r() * (1 - melanin) * 0.9, white: 0, roughness: 0.4 };
+  // grooms that flatter (no mohawks, thinning hair or scraggly beards); the rest stay in the menus
+  const groom = (kind: MetaHumanHairKind, list: string[]) => {
+    const all = set.hairLibrary.filter((g) => g.kind === kind).map((g) => g.groom);
+    const nice = all.filter((g) => list.includes(g));
+    return pick(nice.length ? nice : all);
+  };
+  const woman = masc > 0;
   const hair: MetaHumanSpec["hair"] = {};
-  const scalp = r() < 0.92 ? groom("hair") : undefined;
+  const scalp = r() < (woman ? 1 : 0.95) ? groom("hair", woman ? FLATTERING.hairWomen : FLATTERING.hairMen) : undefined;
   if (scalp) hair.hair = { groom: scalp, ...colour };
-  const brows = groom("eyebrows");
+  const brows = groom("eyebrows", woman ? FLATTERING.browsWomen : FLATTERING.browsMen);
   if (brows) hair.eyebrows = { groom: brows, ...colour };
-  if (masc < -0.3 && r() < 0.5) {
-    const b = groom("beard");
+  if (!woman && r() < 0.35) {
+    const b = groom("beard", FLATTERING.beards);
     if (b) hair.beard = { groom: b, ...colour };
-  } else if (masc < -0.3 && r() < 0.3) {
-    const m = groom("mustache");
+  } else if (!woman && r() < 0.1) {
+    const m = groom("mustache", FLATTERING.mustaches);
     if (m) hair.mustache = { groom: m, ...colour };
   }
+  const face = set.attractiveFace(r, masc);
+  if (asym) {
+    const lr = set.randomFace(1, r, 0, 0.25);
+    for (const f of set.faceSliders) if (f.kind === "asym") face[f.name] = lr[f.name];
+  }
   const recolour = r() < 0.4 ? pick(["#4a77a8", "#6c8a4e", "#7b8b93", "#8a6d3b", "#3f6f86"]) : null;
-  return { face: set.randomFace(1, r, masc, asym ? 0.25 : 0), body, hair, eyes: { iris: pick(set.eyeLibrary)?.id, colour: recolour ?? null }, skin };
+  return { face, body, hair, eyes: { iris: pick(set.eyeLibrary)?.id, colour: recolour ?? null }, skin };
 }
