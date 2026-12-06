@@ -382,7 +382,32 @@ mh.update(dt);
 - **Animation.** `play(clip)` retargets an Actors clip (UE bone names, which MetaHumans share) onto the MetaHuman skeleton with the `Retargeter`; the pelvis takes the clip's root motion with "drift" (stays near the origin). No facial animation yet (the face is a still).
 - Cost: about 8 to 14 MB per character (body ~32k vertices, face ~19k, cards ~20k; textures 2K WebP) plus 20 MB of controls. Shape changes run on the CPU (a few ms per `setBody`), skinning on the GPU as usual.
 
-To preview, serve PrivateAssets' `metahuman/` folder (with CORS) and open `metahuman.html?base=<its URL>` from `npm run dev`: character, clip, outfit and a slider per body control.
+### MetaHumans from parameters (no preset)
+
+`MetaHuman.create(set, spec)` builds a character from MetaHuman Creator's own parameters instead of a preset: the set's `Neutral` character (MetaHuman Creator's blank template) with
+
+- **face**: `set.faceSliders`, MetaHuman Creator's face model compressed to symmetric sliders per face region (`set.faceGroups`: nose, jaw, eyes...), each moving the region as a whole ("up", "forward", "apart", "tilt") or changing its form ("shape 1..n"). 201 sliders in 15 regions; they rebuild MetaHuman Creator's own presets to about 0.5 mm (median). Values are in standard deviations of the face model (0 = the template; presets sit around ±1 to ±2.6, the viewer offers -6..6). `set.randomFace()` draws a plausible face; `mh.setFace({...})` changes it live (hair cards follow).
+- **body**: the 29 body controls, as for presets.
+- **hair**: any groom of MetaHuman Creator's library (`set.hairLibrary`: scalp hair, eyebrows, beards, moustaches) fitted to the Neutral head, in any colour of MetaHuman's melanin model; `mh.setHair(kind, { groom, melanin, redness, white, roughness } | null)`.
+- **eyes**: `set.eyeLibrary` (the presets' irises), optionally recoloured: `mh.setEyes({ iris: "Vivian", colour: "#4a77a8" })`.
+- **skin**: MetaHuman Creator's skin system: `texture` = the person's skin detail (`set.skinLibrary`, 153 textures with age, freckles, pores), `tone` 0 (light) .. 1 (dark) and `undertone` 0 (warm, golden) .. 1 (rosy), both continuous: `mh.setSkin({ texture: "042", tone: 0.7, undertone: 0.3 })`. The face texture is the texture's detail times a smooth tone ratio from a small grid of UE's synthesized tones (within 2 to 5 of 255 of UE's own result), composed on the CPU (~50 ms); the body texture is tinted to meet the face where the two meshes join (shoulders). `set.skinTones` gives swatches of the tone grid for a picker.
+
+```ts
+const mh = await MetaHuman.create(set, {
+  face: set.randomFace(),
+  body: { Height: 182, "Masculine/Feminine": -1.2 },
+  hair: { hair: { groom: "Hair_S_Casual", melanin: 0.8, redness: 0.2, white: 0, roughness: 0.4 } },
+  eyes: { iris: "Ada", colour: "#6c8a4e" },
+  skin: { texture: "017", tone: 0.35, undertone: 0.5 },
+});
+const saved = mh.spec; // the parameters as they are now: create(set, saved) makes the same character again
+```
+
+### Actors wardrobe on MetaHumans
+
+`await mh.wear(runtime, ["polo", "future-trousers", "biker-boots"])` dresses any MetaHuman (preset or created) in garments of the Actors human pack (`runtime` = `ActorRuntime.shared(".../human/manifest.json")`, names of its meshes with role `garment`). The set's `makehuman.bin` says where every vertex of the pack's base mesh lies on the neutral MetaHuman (bone-by-bone transfer, then onto the skin), so each garment is fitted with its own binding, follows `setBody`/`setFace`, is skinned to the MetaHuman skeleton (skirts with the pack's leg blending and leg capsules), and hides the skin under it. Take MetaHuman Creator's own outfit off for them (`setOutfit(false)`); `wear(runtime, [])` takes them off.
+
+To preview, serve PrivateAssets' `metahuman/` folder (with CORS) and open `metahuman.html?base=<its URL>` from `npm run dev`: character (or "(create)" with a random-character button, face sliders per region, skin, hair, eyes), clip, outfit, Actors wardrobe and a slider per body control.
 
 ## Hero costumes
 
