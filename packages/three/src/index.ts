@@ -55,6 +55,7 @@ import { garmentLayer } from "./layers";
 import { RootSkeleton, bindRoot } from "./rootSkeleton";
 import { ScreenTexturePool, setScreenTexturePool, setScreenColor, updateScreen } from "./screens";
 import { srgb } from "./color";
+import { type ShellCache, type ShellGarment, type ShellInput, type ShellOptions, bindShells, bodySurface, boneDualQuats, dqsAffine, legHold, legShare, poseShells, seamWeld as seamWeldOf } from "./shells";
 
 export * from "./materials";
 export * from "./dqs";
@@ -571,6 +572,7 @@ export class ThreeActor {
         g.morphAttributes.normal = ThreeActor.MORPHS.map(() => new THREE.BufferAttribute(new Float32Array(n * 3), 3));
         g.morphTargetsRelative = true;
       }
+      if (data.def.role === "garment" && this.usesColliders(data)) g.setAttribute("clothHeld", new THREE.BufferAttribute(new Float32Array(n), 1));
       const mesh = new THREE.SkinnedMesh(g, materials(data, this));
       if (this.reversedDepth) reverseOffsets(mesh.material);
       this.orderLayer(mesh, data);
@@ -835,6 +837,8 @@ export class ThreeActor {
     const key = `${level}|${this.data.size}|${[...this.shown].sort().join(",")}`;
     if (key === this.shownKey) return;
     this.shownKey = key;
+    this.restoreShells();
+    this.shellBound = null;
     this.updateLifts();
     this.resolveCrossings(level);
     this.updateHiddenSkin();
@@ -1045,6 +1049,10 @@ export class ThreeActor {
     }
     pos.needsUpdate = true;
     nor.needsUpdate = true;
+    if (this.heldToBody(data)) {
+      this.shellRest.set(data.def.name, Float32Array.from(p));
+      this.shellBound = null;
+    }
   }
 
   private readonly welds = new WeakMap<MeshData, Uint32Array | null>();
@@ -1123,18 +1131,7 @@ export class ThreeActor {
   private seamWeld(data: MeshData, positions: Float32Array): Uint32Array | null {
     let weld = this.welds.get(data);
     if (weld !== undefined) return weld;
-    const map = data.map;
-    const first = new Map<string, number>();
-    weld = new Uint32Array(map.length);
-    let shared = false;
-    for (let i = 0; i < map.length; i++) {
-      const s = map[i] * 3;
-      const key = `${Math.round(positions[s] * 1e4)},${Math.round(positions[s + 1] * 1e4)},${Math.round(positions[s + 2] * 1e4)}`;
-      const g = first.get(key);
-      if (g === undefined) first.set(key, (weld[i] = i));
-      else (weld[i] = g), (shared = true);
-    }
-    if (!shared) weld = null;
+    weld = seamWeldOf(data.map, positions);
     this.welds.set(data, weld);
     return weld;
   }
@@ -1679,6 +1676,145 @@ export class ThreeActor {
    * Off only to measure what the fit does (scripts/penetration.mjs NOFIX=1). Takes effect on the next wear.
    */
   layerFit = true;
+
+  /**
+   * Fitted garments held to the posed body every frame (on by default, see shells.ts): each layer stays
+   * over the skin and over the layers under it whatever the pose. Costs some CPU per frame (the body's
+   * skinning at the garments' anchors, and each garment vertex). Loose garments (robes, skirts) keep the
+   * leg colliders instead. Off: garments are skinned on their own, as before.
+   */
+  get garmentShells(): boolean {
+    return this.shellsOn;
+  }
+  set garmentShells(on: boolean) {
+    if (on === this.shellsOn) return;
+    this.shellsOn = on;
+    this.shellBound = null;
+    if (!on) this.restoreShells();
+  }
+  private shellsOn = true;
+  /** Layer spacing for the shells (the rest-pose layer fit has already cleared most crossings here). */
+  private shellOptions: ShellOptions = {};
+  /** Rest (bind-pose) positions of shell garments, as writePositions last wrote them. */
+  private readonly shellRest = new Map<string, Float32Array>();
+  private shellBound: ShellGarment[] | null = null;
+  private shellCache: ShellCache = {};
+  private shellDq?: Float64Array;
+  private shellBody?: Float32Array;
+
+  /** The rest body as drawn: the base shape with the skin sunk where resolveCrossings sank it under a garment. */
+  private sunkBody(shape: ActorShape): Float32Array {
+    const P = Float32Array.from(shape.positions), N = shape.normals;
+    const sink = new Float32Array(this.runtime.manifest.vertexCount);
+    for (const d of this.rendered) {
+      const clear = d.def.role === "body" ? this.clearance.get(d.def.name) : undefined;
+      if (!clear) continue;
+      for (let i = 0; i < clear.length; i++) {
+        const b = d.dominant ? d.dominant[d.map[i]] : d.map[i];
+        if (clear[i] < sink[b]) sink[b] = clear[i];
+      }
+    }
+    for (let b = 0; b < sink.length; b++) if (sink[b]) for (let c = 0; c < 3; c++) P[b * 3 + c] += N[b * 3 + c] * sink[b];
+    return P;
+  }
+
+  /** Proxy garments: the ones held to the body as shells (loose ones only off the legs, see holdOf). */
+  private heldToBody(data: MeshData): boolean {
+    return data.def.role === "garment" && data.def.source.kind === "proxy" && !data.stencil;
+  }
+
+  /**
+   * Per render vertex of a loose garment, how far it is held to the body: 1 where it hangs from the torso
+   * or arms, 0 on the legs (there it swings and the leg colliders push it).
+   */
+  private holdOf(data: MeshData, refs: Uint32Array): Float32Array | null {
+    if (!this.usesColliders(data)) return null;
+    const skin = this.bodySkin();
+    const names = this.runtime.manifest.skeleton?.bones.map((b) => b.name) ?? [];
+    return legHold(data.map, refs, legShare(skin?.joints ?? [], skin?.weights ?? [], skin ? this.runtime.manifest.vertexCount : 0, names), this.baseNeighbours());
+  }
+
+  /** A loose garment's per-vertex clothHeld attribute (colliders.ts); null clears it to 0 (all free). */
+  private setClothHeld(name: string, hold: Float32Array | null): void {
+    const g = this.meshes.get(name)?.geometry;
+    if (!g) return;
+    let attr = g.getAttribute("clothHeld") as THREE.BufferAttribute | undefined;
+    const n = g.getAttribute("position").count;
+    if (!attr || attr.count !== n) g.setAttribute("clothHeld", (attr = new THREE.BufferAttribute(new Float32Array(n), 1)));
+    const a = attr.array as Float32Array;
+    if (hold && hold.length === n) a.set(hold);
+    else a.fill(0);
+    attr.needsUpdate = true;
+  }
+
+  /** Puts the rest positions back into the shell garments' geometry (before anything reads them as rest). */
+  private restoreShells(): void {
+    for (const s of this.shellBound ?? []) if (s.hold) this.setClothHeld(s.name, null);
+    for (const [name, rest] of this.shellRest) {
+      const pos = this.meshes.get(name)?.geometry.getAttribute("position") as THREE.BufferAttribute | undefined;
+      if (!pos || pos.array.length !== rest.length) continue;
+      (pos.array as Float32Array).set(rest);
+      pos.needsUpdate = true;
+    }
+  }
+
+  /** The body's skinning per base vertex, null if none. */
+  private bodySkin(): { joints: Uint16Array; weights: Float32Array } | null {
+    const { baseJoints, baseWeights } = this.runtime;
+    return baseJoints && baseWeights ? { joints: baseJoints, weights: baseWeights } : null;
+  }
+
+  /** Holds the shown shell garments to the posed body (see garmentShells). */
+  private updateShells(): void {
+    const shape = this.lastShape;
+    const skin = this.bodySkin();
+    if (!shape || !skin || !this.skeleton || this.lods[this.level].merge) return;
+    if (!this.shellBound) {
+      const inputs: ShellInput[] = [];
+      for (const data of this.rendered) {
+        const name = data.def.name;
+        const rest = this.shellRest.get(name);
+        const mesh = this.meshes.get(name);
+        if (!rest || !mesh || !this.shown.has(name) || !this.heldToBody(data)) continue;
+        const binding = this.runtime.proxies.get((data.def.source as { proxy: string }).proxy);
+        const pos = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+        if (!binding || pos.array.length !== rest.length) continue;
+        inputs.push({
+          name,
+          order: this.depthOrder(data),
+          rest,
+          map: data.map,
+          refs: binding.refs,
+          weights: binding.weights,
+          weld: this.seamWeld(data, this.source(shape, data).positions),
+          joints: mesh.geometry.getAttribute("skinIndex").array,
+          skinWeights: mesh.geometry.getAttribute("skinWeight").array,
+          positions: pos.array as Float32Array,
+          hold: this.holdOf(data, binding.refs),
+          tucked: this.tucks.get(name) ?? null,
+        });
+      }
+      // Body-cut garments (tights, socks, briefs) lie on the skin under the held ones.
+      const under = this.rendered
+        .filter((d) => d.def.role === "garment" && d.def.source.kind === "base" && this.shown.has(d.def.name) && this.meshes.has(d.def.name))
+        .map((d) => ({ order: this.depthOrder(d), rest: this.meshes.get(d.def.name)!.geometry.getAttribute("position").array as Float32Array, base: d.map }));
+      const tris = this.baseBody();
+      if (!tris) return;
+      this.shellBody = this.sunkBody(shape);
+      this.shellBound = bindShells(inputs, bodySurface(this.shellBody, shape.normals, this.runtime.manifest.vertexCount, tris, this.baseNeighbours()), under, this.shellOptions);
+      // Loose garments: the parts held to the body are neither swung nor pushed by the leg colliders.
+      for (const s of this.shellBound) if (s.hold) this.setClothHeld(s.name, s.hold);
+      this.shellCache = {};
+    }
+    if (!this.shellBound.length) return;
+    this.object.updateMatrixWorld(true);
+    this.skeleton.update();
+    const bones = this.skeleton.bones.length;
+    this.shellDq = boneDualQuats(this.skeleton.boneMatrices!, bones, this.shellDq);
+    const affine = dqsAffine(this.shellDq);
+    poseShells(this.shellBound, affine, this.shellBody ?? shape.positions, skin.joints, skin.weights, this.runtime.manifest.vertexCount, this.shellCache, () => affine);
+    for (const s of this.shellBound) (this.meshes.get(s.name)!.geometry.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
+  }
 
   /** Extra push-out per render vertex of a fitted garment (negative: pulled in), so layers clear each other (see resolveCrossings). */
   private readonly clearance = new Map<string, Float32Array>();
@@ -2587,6 +2723,7 @@ export class ThreeActor {
     if (this.fading.length && (this.fadeLeft -= dt) <= 0) this.endFades();
     this.applyGrip();
     for (const mesh of this.meshes.values()) if (mesh.visible) updateScreen(mesh.material as THREE.Material, dt);
+    if (this.shellsOn) this.updateShells();
     // Leg colliders only matter while a skirt-skinned garment is drawn.
     if ([...this.shown].some((n) => this.usesColliders(this.data.get(n)!))) this.updateColliders(dt);
     else this.clothSway.reset();

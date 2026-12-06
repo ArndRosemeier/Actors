@@ -33,6 +33,8 @@ uniform vec3 uCapB[ ${MAX_COLLIDERS} ];
 uniform vec3 uCenter;
 uniform vec3 uSway;
 uniform vec3 uPivot;
+// Per vertex: 1 where the cloth is held to the body (see shells.ts), so neither swings nor is pushed; 0 (or none) free.
+attribute float clothHeld;
 `;
 
 // Cloth motion before the legs push it out: cloth below the hips swings like a pendulum hung
@@ -142,6 +144,7 @@ const PUSH = /* glsl */ `
     float s = -dm + sqrt( max( dm * dm - dist * dist + target * target, 0.0 ) );
     transformed += m * min( s, 0.3 );
   }
+  transformed = mix( transformed, swayFrom, clothHeld );
 }
 `;
 
