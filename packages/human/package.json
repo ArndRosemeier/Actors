@@ -1,6 +1,6 @@
 {
   "name": "@actors/human",
-  "version": "0.44.9",
+  "version": "0.44.10",
   "private": true,
   "type": "module",
   "main": "src/index.ts",
@@ -10,6 +10,6 @@
     "./worker": "./src/worker.ts"
   },
   "dependencies": {
-    "@actors/core": "0.44.9"
+    "@actors/core": "0.44.10"
   }
 }

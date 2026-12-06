@@ -32,6 +32,8 @@ const SIMPLE_BODY: [string, string][] = [
   ["Fat", "Weight"],
   ["Muscularity", "Muscle"],
   ["Across Shoulder", "Shoulders"],
+  ["Chest", "Chest / bust"], // chest circumference: bust size on women, chest mass on men
+  ["Underbust", "Ribcage"], // under the chest: the ribcage's width (it pulls the chest a little with it)
   ["Hip", "Hips"],
 ];
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
