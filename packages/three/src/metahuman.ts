@@ -206,6 +206,33 @@ export class MetaHumanSet {
     return (this.faceFile?.sliders ?? []).map(({ name, group, kind }) => ({ name, group, kind }));
   }
 
+  private bodyRangeCache?: Promise<Record<string, { min: number; max: number }>>;
+
+  /**
+   * Body control ranges where people are: per control the span of the set's characters (look.json of each,
+   * Neutral left out) widened by a quarter of that span on each side, within the control's own min..max. The
+   * controls' own ranges reach far into extremes (Waist up to 160 cm), so a slider over them leaves every normal
+   * body in its left third; use these for sliders and random bodies.
+   */
+  bodyRanges(): Promise<Record<string, { min: number; max: number }>> {
+    this.bodyRangeCache ??= (async () => {
+      const ids = this.characters.filter((c) => c !== "Neutral");
+      const looks = await Promise.all(ids.map((id) => fetch(`${this.baseUrl}${id}/look.json`).then((r) => (r.ok ? (r.json() as Promise<MetaHumanLook>) : undefined)).catch(() => undefined)));
+      const out: Record<string, { min: number; max: number }> = {};
+      for (const c of this.controls) {
+        const vals = looks.map((l) => l?.body?.[c.name]).filter((v): v is number => typeof v === "number");
+        if (!vals.length) {
+          out[c.name] = { min: c.min, max: c.max };
+          continue;
+        }
+        const lo = Math.min(...vals), hi = Math.max(...vals), pad = Math.max((hi - lo) * 0.25, (c.max - c.min) * 0.03);
+        out[c.name] = { min: Math.max(c.min, lo - pad), max: Math.min(c.max, hi + pad) };
+      }
+      return out;
+    })();
+    return this.bodyRangeCache;
+  }
+
   /** Face regions of the sliders, in display order. */
   get faceGroups(): { name: string; label: string }[] {
     return this.faceFile?.groups ?? [];
@@ -216,7 +243,7 @@ export class MetaHumanSet {
    * own kind: the mean face, moved by the population's trend for `masculine` (the body's Masculine/Feminine
    * value: negative = masculine; default 0), plus a random mix of the population's faces, so regions that go
    * together (a wide jaw with a strong chin) stay together. `spread` scales that mix (1 = as varied as
-   * MetaHuman's presets) and adds a little independent variation (0.3 × spread per slider). Without a
+   * MetaHuman's presets) and adds a little independent variation (0.2 × spread per slider). Without a
    * population every slider is drawn on its own (normal, `spread` standard deviations). Values are clamped to ±4.
    * `random` is a [0, 1) source (default Math.random), so a seeded one gives the same face again.
    */
@@ -409,7 +436,7 @@ function gauss(random: () => number): number {
 
 /**
  * A face from a population (MetaHumanSet.randomFace): mean + masculine·trend + Σ a_i·residual_i with
- * a_i ~ N(0, spread/√(n−1)), plus 0.3·spread of independent noise per slider; clamped to ±4, rounded to 0.01.
+ * a_i ~ N(0, spread/√(n−1)), plus 0.2·spread of independent noise per slider; clamped to ±4, rounded to 0.01.
  */
 export function populationFace(
   sliders: readonly { name: string }[],
@@ -428,7 +455,7 @@ export function populationFace(
   }
   const out: Record<string, number> = {};
   sliders.forEach((sl, i) => {
-    const x = v[i] + gauss(random) * 0.3 * spread;
+    const x = v[i] + gauss(random) * 0.2 * spread;
     out[sl.name] = Math.round(Math.max(-4, Math.min(4, x)) * 100) / 100;
   });
   return out;
@@ -551,7 +578,10 @@ export class MetaHuman {
   /** Rest pose in model space (relative to `object`), as loaded. */
   private readonly restModel = new Map<THREE.Object3D, THREE.Matrix4>();
   private readonly restLocal = new Map<THREE.Bone, { p: THREE.Vector3; q: THREE.Quaternion; s: THREE.Vector3 }>();
+  /** Joint positions now (model space, after body controls). */
   private readonly jointRest = new Map<string, THREE.Vector3>();
+  /** Joint positions as loaded: body-control deltas are always added to these (adding them to jointRest compounded). */
+  private readonly jointBase = new Map<string, THREE.Vector3>();
   private shapeWeights: { variant: Variant; w: number }[] = [];
   private faceField?: Float32Array;
   private fitted!: FittedSkeleton;
@@ -659,6 +689,7 @@ export class MetaHuman {
       this.restModel.set(b, inv.clone().multiply(b.matrixWorld));
       this.restLocal.set(b, { p: b.position.clone(), q: b.quaternion.clone(), s: b.scale.clone() });
       this.jointRest.set(b.name, new THREE.Vector3().setFromMatrixPosition(inv.clone().multiply(b.matrixWorld)));
+      this.jointBase.set(b.name, this.jointRest.get(b.name)!.clone());
     }
     for (const m of all) this.deformables.push(...deformablesOf(m, faceMeshes.includes(m) ? "face" : "body", inv));
     this.materials(all);
@@ -771,6 +802,62 @@ export class MetaHuman {
     this.cards.push(...added);
     this.shapeCards(added);
     this.placeCards();
+    this.updateScalp();
+  }
+
+  /**
+   * Hair on the scalp: where scalp hair cards root (card points within 6 mm of the head's skin), the head's base
+   * colour turns toward a darkened hair colour, as MetaHuman's scalp textures do; without it the skin shows
+   * bare between the cards. One float per head vertex (smoothed over the mesh), read by the head material.
+   */
+  private updateScalp(): void {
+    const heads = this.deformables.filter((d) => d.part === "face" && (d.mesh.material as THREE.Material).name === "head");
+    if (!heads.length) return;
+    // scalp hair only: brows and beards are fine hairs whose cards lie on the skin and read well without it
+    const cards = this.cards.filter((c) => c.kind === "hair");
+    const R = 0.006;
+    const grid = new Map<string, number[]>();
+    const key = (x: number, y: number, z: number) => `${Math.floor(x / R)},${Math.floor(y / R)},${Math.floor(z / R)}`;
+    const v = new THREE.Vector3();
+    for (const c of cards) {
+      const pos = c.mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(c.model);
+        const k = key(v.x, v.y, v.z);
+        let cell = grid.get(k);
+        if (!cell) grid.set(k, (cell = []));
+        cell.push(v.x, v.y, v.z);
+      }
+    }
+    const colour = cards.length ? (cards[0].mesh.material as THREE.MeshStandardMaterial).color.clone().multiplyScalar(0.55) : new THREE.Color(0, 0, 0);
+    for (const def of heads) {
+      const g = def.mesh.geometry;
+      const pos = g.getAttribute("position") as THREE.BufferAttribute;
+      const n = pos.count;
+      const cover = new Float32Array(n);
+      if (grid.size) {
+        for (let i = 0; i < n; i++) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(def.toModel);
+          const cx = Math.floor(v.x / R), cy = Math.floor(v.y / R), cz = Math.floor(v.z / R);
+          let count = 0;
+          for (let dx = -1; dx <= 1; dx++)
+            for (let dy = -1; dy <= 1; dy++)
+              for (let dz = -1; dz <= 1; dz++) {
+                const cell = grid.get(`${cx + dx},${cy + dy},${cz + dz}`);
+                if (!cell) continue;
+                for (let j = 0; j < cell.length; j += 3) {
+                  const ex = cell[j] - v.x, ey = cell[j + 1] - v.y, ez = cell[j + 2] - v.z;
+                  if (ex * ex + ey * ey + ez * ez < R * R) count++;
+                }
+              }
+          // card points within 6 mm of the skin: one or two = a stray card end, several = hair rooted here
+          cover[i] = Math.min(1, Math.max(0, (count - 1) / 6));
+        }
+        smoothOver(g, cover, def.weld, 3);
+      }
+      g.setAttribute("hairCover", new THREE.BufferAttribute(cover, 1));
+      ((def.mesh.material as THREE.MeshStandardMaterial).userData.scalp as { value: THREE.Color } | undefined)?.value.copy(colour);
+    }
   }
 
   /**
@@ -786,6 +873,7 @@ export class MetaHuman {
         (c.mesh.material as THREE.Material).dispose();
         c.mesh.material = hairMaterial(c.source, this.hair[kind], kind === "hair" ? 0.3 : 0.12);
       }
+      this.updateScalp();
       return;
     }
     const scene = hair ? (await new GLTFLoader().loadAsync(`${this.set.baseUrl}hair/${hair.groom}.glb`)).scene : undefined;
@@ -799,6 +887,7 @@ export class MetaHuman {
     this.cards = this.cards.filter((c) => c.kind !== kind);
     if (!hair || !scene) {
       delete this.hair[kind];
+      this.updateScalp();
       return;
     }
     this.hair[kind] = { ...hair };
@@ -822,6 +911,7 @@ export class MetaHuman {
         if (/skin|head/.test(mat.name)) {
           mat.envMapIntensity = 0.6;
           mat.roughness = 1;
+          skinShader(mat, m.geometry);
         }
         if (mat.name === "lashes") {
           mat.alphaToCoverage = true;
@@ -956,7 +1046,7 @@ export class MetaHuman {
       if (m) return m;
       const rest = this.restModel.get(b)!;
       const k = index.get(b.name);
-      const p = this.jointRest.get(b.name)!.clone();
+      const p = this.jointBase.get(b.name)!.clone();
       if (k !== undefined && W.length) {
         d[0] = d[1] = d[2] = 0;
         this.set.addDelta("joints", W, k, d);
@@ -1415,6 +1505,52 @@ function weldedNormals(index: ArrayLike<number>, pos: Float32Array, weld: Uint32
 }
 
 /** Authored normals plus the change of the welded normals since the rest shape (keeps hard edges and baked detail). */
+/**
+ * Skin (head and body): MetaHuman's roughness map makes lips and the lower eyelids very glossy, which UE's dual-lobe
+ * skin softens but one lobe shows as wet lips and tear streaks, so roughness is floored at 0.45. The head also takes
+ * the scalp colour under hair cards (MetaHuman.updateScalp: attribute hairCover, uniform in userData.scalp).
+ */
+function skinShader(mat: THREE.MeshStandardMaterial, g: THREE.BufferGeometry): void {
+  const head = mat.name === "head";
+  const scalp = { value: new THREE.Color() };
+  if (head) {
+    mat.userData.scalp = scalp;
+    if (!g.getAttribute("hairCover")) g.setAttribute("hairCover", new THREE.BufferAttribute(new Float32Array(g.getAttribute("position").count), 1));
+  }
+  mat.onBeforeCompile = (sh) => {
+    sh.fragmentShader = sh.fragmentShader.replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = max( roughnessFactor, 0.45 );");
+    if (!head) return;
+    sh.uniforms.scalpColour = scalp;
+    sh.vertexShader = sh.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute float hairCover;\nvarying float vHairCover;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvHairCover = hairCover;");
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform vec3 scalpColour;\nvarying float vHairCover;")
+      .replace("#include <map_fragment>", "#include <map_fragment>\ndiffuseColor.rgb = mix( diffuseColor.rgb, scalpColour, 0.85 * vHairCover );");
+  };
+  mat.customProgramCacheKey = () => (head ? "metahuman-head" : "metahuman-skin");
+}
+
+/** Averages a per-vertex value with its mesh neighbours `times` times (welded seams count as one vertex). */
+function smoothOver(g: THREE.BufferGeometry, val: Float32Array, weld: Uint32Array, times: number): void {
+  const index = g.index?.array;
+  if (!index) return;
+  const n = val.length;
+  for (let t = 0; t < times; t++) {
+    const sum = new Float32Array(n), cnt = new Float32Array(n);
+    for (let i = 0; i < index.length; i += 3) {
+      const a = weld[index[i]], b = weld[index[i + 1]], c = weld[index[i + 2]];
+      const m = (val[a] + val[b] + val[c]) / 3;
+      sum[a] += m; sum[b] += m; sum[c] += m;
+      cnt[a]++; cnt[b]++; cnt[c]++;
+    }
+    for (let i = 0; i < n; i++) {
+      const r = weld[i];
+      val[i] = cnt[r] ? sum[r] / cnt[r] : val[r];
+    }
+  }
+}
+
 function reNormal(def: Deformable): void {
   const g = def.mesh.geometry;
   const pos = g.getAttribute("position").array as Float32Array;
