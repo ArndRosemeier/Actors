@@ -3,9 +3,11 @@
 // content from the PrivateAssets repo (metahuman/), never in this repo's git history. The Pages build unpacks them
 // into metahuman/ next to this page (apps/viewer/metahuman-data.txt); locally, open this page with
 // ?base=<url of a served PrivateAssets metahuman/ folder> (e.g. `npx http-server <PrivateAssets>/metahuman --cors -p 8090`).
+import { STAND_INS } from "./standins";
 import { ActorRuntime, ClipLibraryClips } from "@actors/core";
 import { CharacterStage } from "@actors/generator";
-import { MetaHuman, MetaHumanSet, type MetaHumanHair, type MetaHumanHairKind, type MetaHumanSpec } from "@actors/three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { MetaHuman, MetaHumanSet, readGripMarks, type MetaHumanHair, type MetaHumanHairKind, type MetaHumanSpec } from "@actors/three";
 
 const params = new URLSearchParams(location.search);
 // ?base= wins; otherwise the files the Pages build unpacks next to this page (metahuman/), if any.
@@ -87,6 +89,18 @@ async function start(baseUrl: string): Promise<void> {
     current = mh;
     mh.setOutfit(outfit);
     remove = stage.add({ object: mh.object, update: (dt) => mh.update(dt) });
+    // ?weapon=sword (or several: sword,shield) puts stand-in weapons in the hands (see standins.ts).
+    // A .glb URL loads a real weapon model with its grip marks (glTF nodes "grip", "grip2"); ",l" after it holds it left.
+    for (const entry of (params.get("weapon") ?? "").split(",").filter(Boolean)) {
+      if (STAND_INS[entry]) {
+        const w = STAND_INS[entry]();
+        mh.hold(w.object, w.mark, w.options);
+      } else if (/\.glb$/i.test(entry)) {
+        const gltf = await new GLTFLoader().loadAsync(entry);
+        const marks = readGripMarks(gltf.scene);
+        if (marks.grip) mh.hold(gltf.scene, marks.grip, { second: marks.grip2, hand: params.get("hand") === "l" ? "l" : "r" });
+      }
+    }
     await play();
     stage.view([1.3, 1.35, 3.6], [0, 0.92, 0]);
     render();
