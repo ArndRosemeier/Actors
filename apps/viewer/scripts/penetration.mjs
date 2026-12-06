@@ -140,7 +140,13 @@ await page.evaluate(() => {
       const p = tf(bind, P.getX(i), P.getY(i), P.getZ(i));
       const rp = rotate(R, p);
       const q = tf(inv, K * rp[0] + T[0], K * rp[1] + T[1], K * rp[2] + T[2]);
-      if (legs) push(q);
+      if (legs) {
+        // Held to the body (shells): not pushed (colliders.ts clothHeld).
+        const held = g.getAttribute("clothHeld")?.getX(i) ?? 0;
+        const q0 = [q[0], q[1], q[2]];
+        push(q);
+        for (let c = 0; c < 3; c++) q[c] += (q0[c] - q[c]) * held;
+      }
       const wq = tf(world, q[0], q[1], q[2]);
       out.set(wq, i * 3);
     }
@@ -375,6 +381,8 @@ const outfits = process.env.OUTFITS ? process.env.OUTFITS.split(",") : await pag
 const report = [];
 // NOFIX=1: measure without the layer fixes (coverage cut and crossing resolver), for a before/after.
 if (process.env.NOFIX) await page.evaluate(() => (window.__actors.character.actor.layerFit = false));
+// NOSHELLS=1: garments skinned on their own, not held to the posed body (ThreeActor.garmentShells).
+if (process.env.NOSHELLS) await page.evaluate(() => (window.__actors.character.actor.garmentShells = false));
 for (const g of bodies) {
   await page.evaluate(async (gender) => window.__actors.character.set({ body: { gender, ageYears: 30, muscle: 0.5, weight: 0.5 }, details: {} }), BODIES[g]);
   for (const outfit of outfits) {
