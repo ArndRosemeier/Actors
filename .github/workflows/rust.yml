@@ -24,7 +24,11 @@ jobs:
           workspaces: rust
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo test --no-run
+      # CI test budget: 2 minutes of running tests (building them does not count); see CLAUDE.md.
+      - name: Tests (2 minute budget)
+        timeout-minutes: 2
+        run: cargo test
 
   # The Engine adapter is outside default-members (wgpu, winit, ALSA): its own job with the system libraries.
   engine:
@@ -41,4 +45,7 @@ jobs:
           workspaces: rust
           key: engine
       - run: cargo clippy -p actors-engine --all-targets -- -D warnings
-      - run: cargo test -p actors-engine
+      - run: cargo test -p actors-engine --no-run
+      - name: Tests (2 minute budget)
+        timeout-minutes: 2
+        run: cargo test -p actors-engine
