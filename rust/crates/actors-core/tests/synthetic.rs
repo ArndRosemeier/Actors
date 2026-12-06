@@ -231,3 +231,34 @@ fn pose_mixing() {
     assert!((out.rotation(0)[1] - (std::f32::consts::PI / 8.0).sin()).abs() < 1e-3);
     assert_eq!(mixer.weight(1), 1.0);
 }
+
+#[test]
+fn plays_clips_of_an_added_library() {
+    let mut rt = ActorRuntime::load(cube_pack(), "cube/manifest.json").unwrap();
+    // A private library in a source of its own: one clip, two bones, two frames (f32).
+    let lib = serde_json::json!({
+        "name": "private",
+        "rigs": { "r": { "bones": ["root", "spine"], "refDirs": [0.0, 1.0, 0.0, 0.0, 1.0, 0.0], "rootBone": "root" } },
+        "clips": [{ "name": "wave", "rig": "r", "file": "clips/wave.bin", "fps": 30.0, "frameCount": 2, "loop": true, "source": "test" }]
+    });
+    let frame: [f32; 11] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+    let data: Vec<u8> = frame.iter().chain(frame.iter()).flat_map(|v| v.to_le_bytes()).collect();
+    let mut private = MemSource::new();
+    private.insert("lib/index.json", serde_json::to_vec(&lib).unwrap());
+    private.insert("lib/clips/wave.bin", data);
+    let defs = rt.add_clip_library(private, "lib/index.json").unwrap();
+    assert_eq!(defs.len(), 1);
+    assert_eq!(defs[0].file, "lib/clips/wave.bin");
+    let clip = rt.load_clip("wave").unwrap();
+    assert_eq!(clip.def.bones, ["root", "spine"]);
+    assert_eq!(clip.data.len(), 22);
+    assert!(rt.load_clip("nope").is_err());
+
+    // The same library without a pack.
+    let mut private = MemSource::new();
+    private.insert("lib/index.json", serde_json::to_vec(&lib).unwrap());
+    private.insert("lib/clips/wave.bin", frame.iter().chain(frame.iter()).flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+    let mut alone = ClipLibraryClips::load(private, "lib/index.json").unwrap();
+    assert_eq!(alone.name, "private");
+    assert_eq!(alone.load_clip("wave").unwrap().data.len(), 22);
+}

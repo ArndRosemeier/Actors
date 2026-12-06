@@ -161,6 +161,22 @@ describe("on-demand meshes", () => {
     expect(fetched.filter((u) => u === "p/base.bin")).toHaveLength(1);
     ActorRuntime.clearShared();
     expect(await ActorRuntime.shared("p/m.json", fetcher)).not.toBe(a);
+
+    // A clip library from outside the pack (a private one beside the game): files relative to its index.
+    const lib = {
+      name: "private",
+      rigs: { r: { bones: ["pelvis"], refDirs: [0, 1, 0], rootBone: "pelvis" } },
+      clips: [{ name: "wave", rig: "r", file: "clips/wave.bin", fps: 30, frameCount: 2, loop: true, source: "test" }],
+    };
+    files["https://x.test/lib/index.json"] = new TextEncoder().encode(JSON.stringify(lib)).buffer as ArrayBuffer;
+    files["https://x.test/lib/clips/wave.bin"] = f32([0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
+    const added = await rt.addClipLibrary("https://x.test/lib/index.json");
+    expect(added.map((c) => c.name)).toEqual(["wave"]);
+    expect(rt.clipDefs.map((c) => c.name)).toContain("wave");
+    const wave = await rt.loadClip("wave");
+    expect(wave.def.bones).toEqual(["pelvis"]);
+    expect(wave.data.length).toBe(14);
+    expect(fetched).toContain("https://x.test/lib/clips/wave.bin");
   });
 });
 

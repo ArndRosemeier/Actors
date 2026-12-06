@@ -45,7 +45,7 @@ pub use format::ActorPackManifest;
 pub use pose::{blend_poses, pose_world, Pose, PoseMixer};
 pub use proxy::ProxyBinding;
 pub use retarget::{BakedClip, Clip, InPlace, RetargetOptions, Retargeter};
-pub use runtime::{ActorRuntime, ActorShape, Attribute, MeshData, Surface, SurfaceDelta, Weights};
+pub use runtime::{ActorRuntime, ActorShape, Attribute, ClipLibraryClips, MeshData, Surface, SurfaceDelta, Weights};
 pub use skeleton::FittedSkeleton;
 pub use source::{DirSource, MemSource, PackSource};
 pub use subdivide::Stencil;
