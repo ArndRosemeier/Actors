@@ -10,12 +10,15 @@
 // MetaHumans share) through `Retargeter`, on a fitted skeleton built from the MetaHuman bones.
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { type ActorRuntime, type Clip, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, computeNormals, createPose, fitProxy, proxySkin, quatFromTo } from "@actors/core";
+import { type ActorRuntime, type Clip, type PartMesh, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, computeNormals, createPose, fitProxy, proxySkin, quatFromTo } from "@actors/core";
 import { clothLayerDepths, createClothMaterial, setClothLayerDepth } from "./materials";
+import { createPartGeometry, createPartMaterial } from "./parts";
 import { MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders";
 import { RayTargets, TriangleGrid, coveredVertices } from "./coverage";
 import { type ShellCache, type ShellGarment, type ShellInput, type ShellUnder, type VertexAffine, bindShells, bodySurface, boneDualQuats, boundAffine, dqsAffine, jointAffines, lbsAffine, legHold, legShare, poseShells, seamWeld, vertexNeighbours } from "./shells";
 import { garmentLayer } from "./layers";
+import { GLSL_NOISE, GLSL_PATTERN, SKIN_PATTERNS, type SkinPatternId } from "./racepatterns";
+import { type EarFrame, type MetaHumanRace, type RaceRegion, type RegionFrame, RaceMap, earFrame, earTip, raceShapes, regionEdit, regionFrames } from "./metahumanRace";
 import { type HoldOptions, Holds, type Side } from "./hold";
 import type { GripMark } from "@actors/core";
 
@@ -106,6 +109,8 @@ export interface MetaHumanHair {
   redness: number;
   white: number;
   roughness: number;
+  /** A colour no melanin makes (sRGB "#rrggbb": green leaves, violet, blue-silver); it replaces melanin and redness. */
+  dye?: string;
 }
 export type MetaHumanHairKind = "hair" | "eyebrows" | "beard" | "mustache";
 
@@ -166,7 +171,7 @@ export class MetaHumanSet {
    * A skin's face base colour (detail of `texture` x the low-frequency ratio tone(u, v) / tone(reference) of the
    * tone grid, see PrivateAssets tools/metahuman-build.mjs buildSkinLibrary) and the body tint (linear RGB).
    */
-  async skinAlbedo(skin: MetaHumanSkin): Promise<{ albedo: Pixels; body: [number, number, number] }> {
+  async skinAlbedo(skin: MetaHumanSkin): Promise<{ albedo: Pixels; body: [number, number, number]; neck: [number, number, number] }> {
     const f = this.skinFile;
     if (!f) throw new Error("this MetaHuman set has no skins/index.json");
     const tex = f.textures.find((t) => t.id === skin.texture);
@@ -179,10 +184,16 @@ export class MetaHumanSet {
     const [detail, ref, ...grid] = await Promise.all([this.pixels(`skins/${tex.id}.webp`), this.pixels(`skins/${f.tones[refAt]}`), ...corners.map(([k]) => this.pixels(`skins/${f.tones[k]}`))]);
     const ratio = toneRatio(grid.map((g, k) => ({ px: g.data, w: corners[k][1] })), ref.data, f.toneSize);
     const neck = [0, 1, 2].map((c) => corners.reduce((s, [k, w]) => s + w * f.toneNeck[k][c], 0) / f.toneNeck[refAt][c]);
+    // a tint: the skin's colour at the neck becomes the tint, every texel scaled alike (its detail stays)
+    const tint = skin.tint ? srgbHexToLinear(skin.tint) : undefined;
+    const k = [0, 1, 2].map((c) => (tint ? tint[c] / Math.max(1e-4, neck[c] * tex.neck[c]) : 1));
+    if (tint) for (let i = 0; i < ratio.length; i++) ratio[i] *= k[i % 3];
     return {
       albedo: { data: skinPixels(detail.data, detail.width, detail.height, ratio, f.toneSize), width: detail.width, height: detail.height },
       // the face's colour where it meets the body, over the body texture's colour there
-      body: [0, 1, 2].map((c) => (neck[c] * tex.neck[c]) / f.bodySeam[c]) as [number, number, number],
+      body: [0, 1, 2].map((c) => (k[c] * neck[c] * tex.neck[c]) / f.bodySeam[c]) as [number, number, number],
+      // the face's own colour at the neck (linear): the reference the skin shader tells redder lips from
+      neck: [0, 1, 2].map((c) => k[c] * neck[c] * tex.neck[c]) as [number, number, number],
     };
   }
 
@@ -348,6 +359,34 @@ export class MetaHumanSet {
     return this.simpleCache ?? undefined;
   }
 
+  private regionCache = new Map<string, Float32Array | null>();
+  /**
+   * Per neutral face vertex 0..1: how much it belongs to a face region (a face slider group: "ears", "nose", "jaw"...),
+   * from the length of the region's moving sliders' deltas (normalised): 1 inside, falling off where MetaHuman blends
+   * the region into its neighbours. For a race's regions and pointed ears (MetaHuman.setRace).
+   */
+  regionMask(group: string): Float32Array | undefined {
+    if (!this.regionCache.has(group)) {
+      this.regionCache.set(group, null);
+      const f = this.faceFile;
+      if (f && this.faceData) {
+        const n = this.file.face.count;
+        const out = new Float32Array(n);
+        for (const name of ["up", "forward", "apart"].map((k) => `${group}.${k}`)) {
+          const d = faceDeltas(f.sliders.filter((s) => s.name === name), this.faceData, n, { [name]: 1 });
+          if (d) for (let i = 0; i < n; i++) out[i] += Math.hypot(d[i * 3], d[i * 3 + 1], d[i * 3 + 2]) ** 2;
+        }
+        let max = 0;
+        for (let i = 0; i < n; i++) max = Math.max(max, (out[i] = Math.sqrt(out[i])));
+        if (max > 0) {
+          for (let i = 0; i < n; i++) out[i] /= max;
+          this.regionCache.set(group, out);
+        }
+      }
+    }
+    return this.regionCache.get(group) ?? undefined;
+  }
+
   /** True when the set has asymmetry sliders (kind "asym": left/right differences, 0 = symmetric). */
   get hasAsymmetry(): boolean {
     return this.faceSliders.some((f) => f.kind === "asym");
@@ -443,6 +482,35 @@ export interface MetaHumanSkin {
   tone: number;
   /** 0 = warm, golden .. 1 = rosy (MetaHuman Creator's skin tone v). */
   undertone: number;
+  /**
+   * A colour no human skin has (an orc's green, an umbral's lavender, a giant's slate), sRGB "#rrggbb": the skin's
+   * mean colour becomes it and its detail (pores, blood, freckles) stays. null/absent = the tone grid's colour.
+   */
+  tint?: string | null;
+  /** A fantasy people's skin pattern (scales, bark, veins...), drawn over the skin; null/absent = none. */
+  pattern?: MetaHumanSkinPattern | null;
+}
+
+/**
+ * A skin pattern of racepatterns.ts (the old actors' fantasy skins), in 3D on the shaped rest pose, so it has no UV
+ * seams and stays put while the character moves.
+ */
+export interface MetaHumanSkinPattern {
+  kind: SkinPatternId;
+  /** 0..1 */
+  strength: number;
+  /** The pattern's colour (scales' plates, bark furrows, veins), sRGB "#rrggbb". */
+  colour: string;
+  /** Veins and crystals shine by themselves: 0..1.5. */
+  glow?: number;
+  /** Varies the pattern's layout. */
+  seed?: number;
+}
+
+/** "#rrggbb" (sRGB) as linear RGB. */
+export function srgbHexToLinear(hex: string): [number, number, number] {
+  const n = parseInt(hex.replace("#", ""), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => SRGB_TO_LINEAR[c]) as [number, number, number];
 }
 interface SkinFile {
   ref: { u: number; v: number };
@@ -684,6 +752,18 @@ export function controlWeights<V extends { control: string; end: "min" | "max" }
   return out;
 }
 
+/** Eyes (MetaHuman.setEyes). */
+export interface MetaHumanEyes {
+  /** An iris of the set's eye library (MetaHumanSet.eyeLibrary). */
+  iris?: string;
+  /** Recolours the iris, keeping its pattern (sRGB, e.g. "#3d6fa8"); null = its own colour. */
+  colour?: string | null;
+  /** The iris shines by itself: 0 = not at all, 1 = a bright glow (umbrals, drakeborn embers). */
+  glow?: number;
+  /** Pupil shape (default round). */
+  pupil?: MetaHumanPupil;
+}
+
 /** A character made from parameters instead of a preset (MetaHuman.create). */
 export interface MetaHumanSpec {
   /** Face slider values (MetaHumanSet.faceSliders), standard deviations of MetaHuman's own faces. */
@@ -692,12 +772,14 @@ export interface MetaHumanSpec {
   body?: Record<string, number>;
   /** Grooms of the hair library per kind, with their colour. */
   hair?: Partial<Record<MetaHumanHairKind, MetaHumanHair>>;
-  /** Library iris and an optional recolour (sRGB). */
-  eyes?: { iris?: string; colour?: string | null };
+  /** Library iris, an optional recolour (sRGB), glow and pupil shape. */
+  eyes?: MetaHumanEyes;
   /** A skin: texture of the set's skin library (MetaHumanSet.skinLibrary) and tone. */
   skin?: Partial<MetaHumanSkin>;
   /** Wear MetaHuman Creator's default garment. Default true. */
   outfit?: boolean;
+  /** A fantasy people's shape on top (proportions, pointed ears, face; see MetaHuman.setRace). */
+  race?: MetaHumanRace;
 }
 
 export interface MetaHumanLoadOptions {
@@ -795,6 +877,12 @@ export class MetaHuman {
     },
   });
   private headCards = new THREE.Group();
+  /** The people's shape (setRace) and its map of the rest pose (null: none). */
+  race?: MetaHumanRace;
+  private raceMap: RaceMap | null = null;
+  /** The race's face regions and ears as measured on the head (hair cards on the face follow them too). */
+  private raceFaceEdit?: { regions: { mask: Float32Array; frames: RegionFrame[]; edit: RaceRegion }[]; mask?: Float32Array; frames: [EarFrame | undefined, EarFrame | undefined] };
+  private raceJoints = new Map<THREE.Skeleton, Int32Array>();
   private bodyMesh!: THREE.SkinnedMesh;
   private readonly outfitMeshes: THREE.SkinnedMesh[] = [];
   private outfitOn = true;
@@ -826,10 +914,17 @@ export class MetaHuman {
   /** Skin now (setSkin); undefined = the character's own textures. */
   skin?: MetaHumanSkin;
   /** Eyes now (setEyes): library iris and recolour. */
-  eyes: { iris?: string; colour?: string | null } = {};
+  eyes: MetaHumanEyes = {};
   private readonly eyeMaterials: THREE.MeshStandardMaterial[] = [];
+  /** The skin pattern's uniforms, shared by every skin material of this character. */
+  private readonly patternUniforms: SkinPatternUniforms = {
+    uPattern: { value: new THREE.Vector4() },
+    uAccent: { value: new THREE.Color() },
+    uBind: { value: new THREE.Vector4(0, 1, 1.55, 0) },
+    uSkinRef: { value: new THREE.Vector3(1, 1, 1) },
+  };
   private eyeTexture?: THREE.Texture;
-  private readonly irisUniforms = { colour: { value: new THREE.Color() }, amount: { value: 0 } };
+  private readonly irisUniforms: IrisUniforms = { colour: { value: new THREE.Color() }, amount: { value: 0 }, glow: { value: 0 }, pupil: { value: 0 } };
   /** Hair worn now, per kind (groom and colour). Change with setHair. */
   readonly hair: Partial<Record<MetaHumanHairKind, MetaHumanHair>>;
 
@@ -869,8 +964,9 @@ export class MetaHuman {
     const mh = await MetaHuman.load(set, "Neutral", { hair: false, outfit: spec.outfit !== false });
     Object.assign(mh.body, spec.body);
     Object.assign(mh.face, spec.face);
+    mh.race = spec.race && structuredClone(spec.race);
     mh.shapeWeights = set.weights(mh.body, mh.look.body);
-    mh.faceField = set.faceField(mh.face, mh.look.face);
+    mh.faceField = set.faceField(mh.raceFace(), mh.look.face);
     mh.applyShape();
     await Promise.all([
       ...Object.entries(spec.hair ?? {}).map(([kind, h]) => mh.setHair(kind as MetaHumanHairKind, h ?? null)),
@@ -882,7 +978,7 @@ export class MetaHuman {
 
   /** The parameters of this character as they are now (to save it, or to create it again). */
   get spec(): MetaHumanSpec {
-    return { face: { ...this.face }, body: { ...this.body }, hair: structuredClone(this.hair), eyes: { ...this.eyes }, skin: this.skin && { ...this.skin }, outfit: this.outfitOn };
+    return { face: { ...this.face }, body: { ...this.body }, hair: structuredClone(this.hair), eyes: { ...this.eyes }, skin: this.skin && { ...this.skin }, outfit: this.outfitOn, ...(this.race ? { race: structuredClone(this.race) } : {}) };
   }
 
   // ------------------------------------------------------------------ assembly
@@ -1144,7 +1240,7 @@ export class MetaHuman {
         if (/skin|head/.test(mat.name)) {
           mat.envMapIntensity = 0.6;
           mat.roughness = 1;
-          skinShader(mat, m.geometry);
+          skinShader(mat, m.geometry, this.patternUniforms);
           // Vertex tangents (the glTFs carry none): without them three derives a tangent frame per pixel, which
           // breaks at UV seams, and MetaHuman's normal maps then show a lit step there (forearm, ankle).
           const g = m.geometry;
@@ -1174,11 +1270,16 @@ export class MetaHuman {
   async setSkin(skin: Partial<MetaHumanSkin>): Promise<void> {
     const want: MetaHumanSkin = { texture: "000", tone: 0.5, undertone: 0.5, ...this.skin, ...skin };
     const token = ++this.skinToken;
-    const [{ albedo, body }, normal] = await Promise.all([
+    const [{ albedo, body, neck }, normal] = await Promise.all([
       this.set.skinAlbedo(want),
       this.skin?.texture === want.texture && this.skinNormal ? this.skinNormal : new THREE.TextureLoader().loadAsync(`${this.set.baseUrl}skins/${want.texture}_n.webp`),
     ]);
     if (token !== this.skinToken) return; // a later call won
+    const pat = want.pattern;
+    const u = this.patternUniforms;
+    u.uPattern.value.set(pat ? SKIN_PATTERNS[pat.kind] ?? 0 : 0, pat ? Math.min(Math.max(pat.strength, 0), 1) : 0, pat?.seed ?? 0, pat?.glow ?? 0);
+    if (pat) u.uAccent.value.setRGB(...srgbHexToLinear(pat.colour));
+    u.uSkinRef.value.set(neck[0], neck[1], neck[2]);
     const map = new THREE.DataTexture(albedo.data, albedo.width, albedo.height, THREE.RGBAFormat, THREE.UnsignedByteType);
     map.colorSpace = THREE.SRGBColorSpace;
     map.flipY = false; // rows run with v, like the glTF maps
@@ -1214,7 +1315,7 @@ export class MetaHuman {
    * Eyes: `iris` = an iris of the set's eye library (MetaHumanSet.eyeLibrary, the presets' irises); `colour`
    * recolours the iris (an sRGB colour such as "#3d6fa8": blue, green, grey...), keeping its pattern; null = its own.
    */
-  async setEyes(eyes: { iris?: string; colour?: string | null }): Promise<void> {
+  async setEyes(eyes: MetaHumanEyes): Promise<void> {
     if (eyes.iris) {
       const tex = await new THREE.TextureLoader().loadAsync(`${this.set.baseUrl}eyes/${eyes.iris}.webp`);
       tex.flipY = false; // glTF UV convention, like the face's own maps
@@ -1227,6 +1328,8 @@ export class MetaHuman {
       this.eyeTexture?.dispose();
       this.eyeTexture = tex;
     }
+    if (eyes.glow !== undefined) this.irisUniforms.glow.value = Math.max(0, eyes.glow);
+    if (eyes.pupil !== undefined) this.irisUniforms.pupil.value = Math.max(0, METAHUMAN_PUPILS.indexOf(eyes.pupil));
     if (eyes.colour !== undefined) {
       this.irisUniforms.amount.value = eyes.colour ? 1 : 0;
       if (eyes.colour) this.irisUniforms.colour.value.set(eyes.colour); // hex: sRGB, converted to linear
@@ -1250,8 +1353,28 @@ export class MetaHuman {
   /** Reshapes the face: slider values in standard deviations of MetaHuman's own faces (MetaHumanSet.faceSliders). */
   setFace(values: Record<string, number>): void {
     Object.assign(this.face, values);
-    this.faceField = this.set.faceField(this.face, this.look.face);
+    this.faceField = this.set.faceField(this.raceFace(), this.look.face);
     this.applyShape();
+  }
+
+  /**
+   * A fantasy people's shape on top of the body controls and face sliders (null: none, a plain MetaHuman):
+   * per-bone proportions, the head's scale, pointed ears, face offsets and an overall scale (MetaHumanRace;
+   * @actors/human metaHumanRace makes one for each of its races). Clips, hair, garments and shells follow.
+   */
+  setRace(race: MetaHumanRace | null): void {
+    this.race = race ? structuredClone(race) : undefined;
+    this.faceField = this.set.faceField(this.raceFace(), this.look.face);
+    this.applyShape();
+  }
+
+  /** The face sliders with the race's offsets on the simple sliders. */
+  private raceFace(): Record<string, number> {
+    const off = this.race?.face;
+    if (!off || !Object.keys(off).length || !this.set.simpleSliders.length) return this.face;
+    const full = { ...this.look.face, ...this.face };
+    const now = this.set.simpleValues(full);
+    return this.set.withSimple(full, Object.fromEntries(Object.entries(off).map(([k, v]) => [k, (now[k] ?? 0) + v])));
   }
 
   /** The one place a character's shape is made: rest + body control deltas + face slider deltas, then joints and hair. */
@@ -1273,9 +1396,6 @@ export class MetaHuman {
         arr[i * 3 + 1] = def.rest[i * 3 + 1] + v.y;
         arr[i * 3 + 2] = def.rest[i * 3 + 2] + v.z;
       }
-      pos.needsUpdate = true;
-      reNormal(def);
-      def.mesh.geometry.computeBoundingSphere();
     }
     // Joints: new rest positions (model space), rotations unchanged.
     const names = this.set.jointNames;
@@ -1297,6 +1417,13 @@ export class MetaHuman {
       return m;
     };
     for (const b of this.bones.values()) world(b);
+    this.applyRace(newModel);
+    for (const def of this.deformables) {
+      (def.mesh.geometry.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
+      reNormal(def);
+      def.mesh.geometry.computeBoundingSphere();
+    }
+    this.patternSpace(newModel);
     // Locals from the new model-space rest; the root bone's parent chain is static.
     for (const b of this.bones.values()) {
       const parent = b.parent as THREE.Bone;
@@ -1308,10 +1435,320 @@ export class MetaHuman {
     for (const [b, m] of newModel) this.restModel.set(b, m);
     for (const b of this.bones.values()) this.jointRest.get(b.name)!.setFromMatrixPosition(this.restModel.get(b)!);
     this.fitWorn();
+    this.buildParts();
     this.rebind();
     this.shapeCards(this.cards);
     this.placeCards();
     this.buildFitted();
+  }
+
+  /**
+   * The race's shape passes on the shaped rest pose (model space): pointed ears on the face, then per-bone
+   * proportions and the overall scale through the skin weights; joints move with them (newModel).
+   */
+  private applyRace(newModel: Map<THREE.Bone, THREE.Matrix4>): void {
+    this.raceMap = null;
+    this.raceFaceEdit = undefined;
+    const race = this.race;
+    if (!raceShapes(race)) return;
+    const bones = [...this.bones.values()];
+    const at = new Map(bones.map((b, i) => [b, i]));
+    const heads = bones.map((b) => new THREE.Vector3().setFromMatrixPosition(newModel.get(b)!).toArray() as Vec3);
+    const parents = bones.map((b) => at.get(b.parent as THREE.Bone) ?? -1);
+    const names = bones.map((b) => b.name);
+    let map = new RaceMap(names, parents, heads, { ...race!, scale: race!.height ? 1 : race!.scale });
+    if (race!.height) {
+      // a height in metres: the overall scale that makes the top of the head reach it
+      const hd = this.deformables.find((d) => d.part === "face" && (d.mesh.material as THREE.Material).name === "head");
+      const hi = at.get(this.bones.get("head")!);
+      if (hd && hi !== undefined) {
+        const arr = (hd.mesh.geometry.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
+        let top = -Infinity;
+        const w = new THREE.Vector3();
+        for (let i = 0; i < arr.length; i += 3) top = Math.max(top, w.fromArray(arr, i).applyMatrix4(hd.toModel).y);
+        const headScale = race!.bones?.head?.len ?? 1;
+        const now = map.joint(hi)[1] + (top - heads[hi][1]) * headScale;
+        if (now > 0.1) map = new RaceMap(names, parents, heads, { ...race!, scale: race!.height / now });
+      }
+    }
+    const frames: [EarFrame | undefined, EarFrame | undefined] = [undefined, undefined];
+    const v = new THREE.Vector3();
+    const model = (def: Deformable): Float32Array => {
+      const arr = (def.mesh.geometry.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
+      const out = new Float32Array(arr.length);
+      for (let i = 0; i < arr.length; i += 3) v.fromArray(arr, i).applyMatrix4(def.toModel).toArray(out, i);
+      return out;
+    };
+    // face regions and ears: measured on the head mesh, applied to every face mesh alike
+    const head = this.deformables.find((d) => d.part === "face" && (d.mesh.material as THREE.Material).name === "head");
+    const regions: { mask: Float32Array; frames: RegionFrame[]; edit: RaceRegion }[] = [];
+    if (head) {
+      const hp = model(head);
+      for (const [group, edit] of Object.entries(race!.regions ?? {})) {
+        const m = this.set.regionMask(group);
+        if (!m) continue;
+        const frames = regionFrames(hp, (i) => m[head.geo[i]], head.geo.length);
+        if (frames.length) regions.push({ mask: m, frames, edit });
+      }
+    }
+    const mask = race!.ear && race!.ear.amount > 1e-5 ? this.set.regionMask("ears") : undefined;
+    if (mask) {
+      if (head) {
+        const p = model(head);
+        const q = [0, 0, 0];
+        for (let i = 0; i < head.geo.length; i++) {
+          q[0] = p[i * 3]; q[1] = p[i * 3 + 1]; q[2] = p[i * 3 + 2];
+          for (const r of regions) regionEdit(q, r.mask[head.geo[i]], r.frames, r.edit);
+          p[i * 3] = q[0]; p[i * 3 + 1] = q[1]; p[i * 3 + 2] = q[2];
+        }
+        for (const [k, side] of [[0, 1], [1, -1]] as const) {
+          const d = race!.ear!.direction;
+          frames[k] = earFrame(p, (i) => (Math.sign(p[i * 3]) === side ? mask[head.geo[i]] : 0), head.geo.length, side > 0 ? d : [-d[0], d[1], d[2]]);
+        }
+      }
+    }
+    const p = [0, 0, 0];
+    const joints = [0, 0, 0, 0];
+    for (const def of this.deformables) {
+      const g = def.mesh.geometry;
+      const arr = (g.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
+      const si = g.getAttribute("skinIndex") as THREE.BufferAttribute;
+      const sw = g.getAttribute("skinWeight") as THREE.BufferAttribute;
+      const toJoint = this.raceJointsOf((def.mesh as THREE.SkinnedMesh).skeleton, map);
+      const inv = def.toModel.clone().invert();
+      const pm = model(def);
+      const weights = [0, 0, 0, 0];
+      for (let i = 0; i < def.geo.length; i++) {
+        p[0] = pm[i * 3]; p[1] = pm[i * 3 + 1]; p[2] = pm[i * 3 + 2];
+        if (def.part === "face") for (const r of regions) regionEdit(p, r.mask[def.geo[i]], r.frames, r.edit);
+        if (mask && def.part === "face") {
+          const m = mask[def.geo[i]];
+          const side = p[0] >= 0 ? 0 : 1;
+          const f = frames[side];
+          if (m > 0 && f) {
+            const d = race!.ear!.direction;
+            earTip(p, m, f, race!.ear!.amount, side === 0 ? d : [-d[0], d[1], d[2]]);
+          }
+        }
+        for (let k = 0; k < 4; k++) {
+          joints[k] = Math.max(0, toJoint[si.getComponent(i, k)]);
+          weights[k] = toJoint[si.getComponent(i, k)] < 0 ? 0 : sw.getComponent(i, k);
+        }
+        map.point(p[0], p[1], p[2], joints, weights, p);
+        v.set(p[0], p[1], p[2]).applyMatrix4(inv).toArray(arr, i * 3);
+      }
+    }
+    for (const b of bones) newModel.get(b)!.setPosition(...map.joint(at.get(b)!));
+    this.raceMap = map;
+    this.raceFaceEdit = { regions, mask, frames };
+  }
+
+  // ------------------------------------------------------------------ parts
+  private partsBuilder?: (body: MetaHumanPartsBody) => PartMesh[];
+  private readonly partMeshes: THREE.SkinnedMesh[] = [];
+  private partSkeleton?: THREE.Skeleton;
+  private partBones: THREE.Bone[] = [];
+
+  /**
+   * Generated add-ons (horns, tusks, tails, leaf hair, crests): `build` makes them from the shaped body, e.g.
+   * `mh.setParts((body) => buildParts(body, config))` with `@actors/human`'s builder, the same as the generated
+   * humans use. It runs again whenever the shape changes (setBody, setFace, setRace). null removes them.
+   */
+  setParts(build: ((body: MetaHumanPartsBody) => PartMesh[]) | null): void {
+    this.partsBuilder = build ?? undefined;
+    this.buildParts();
+    this.rebind();
+  }
+
+  /** The add-on meshes (by name: horns, tusks, tail, leaves, crest). */
+  get parts(): ReadonlyMap<string, THREE.SkinnedMesh> {
+    return new Map(this.partMeshes.map((m) => [m.name, m]));
+  }
+
+  /**
+   * The shaped rest body as the part builders want it (model space, +Z forward, +X the character's left): head
+   * and body skin merged, skinned to the joints by name (the face's FACIAL_ joints count as the head), eye centres,
+   * the middle between the ears and the upper lip.
+   */
+  partsBody(): MetaHumanPartsBody | null {
+    const skins = this.deformables.filter((d) => /^(head|skin_body)$/.test((d.mesh.material as THREE.Material).name));
+    if (!skins.length) return null;
+    const bones = [...this.bones.values()];
+    const names = bones.map((b) => b.name);
+    const at = new Map(names.map((n, i) => [n, i]));
+    const headIndex = at.get("head") ?? 0;
+    const heads = bones.map((b) => new THREE.Vector3().setFromMatrixPosition(this.restModel.get(b)!).toArray() as Vec3);
+    const n = skins.reduce((k, d) => k + d.mesh.geometry.getAttribute("position").count, 0);
+    const positions = new Float32Array(n * 3), normals = new Float32Array(n * 3), uvs = new Float32Array(n * 2);
+    const joints = new Uint16Array(n * 4), weights = new Float32Array(n * 4);
+    const tris: number[] = [];
+    const v = new THREE.Vector3();
+    const mouth = this.set.regionMask("mouth"), ears = this.set.regionMask("ears");
+    const ear = [new THREE.Vector3(), new THREE.Vector3()], earN = [0, 0];
+    let lipFront = -Infinity;
+    const lips: number[] = [];
+    let base = 0;
+    for (const def of skins) {
+      const g = def.mesh.geometry;
+      const pos = g.getAttribute("position") as THREE.BufferAttribute, nrm = g.getAttribute("normal") as THREE.BufferAttribute;
+      const uv = g.getAttribute("uv") as THREE.BufferAttribute | undefined;
+      const si = g.getAttribute("skinIndex") as THREE.BufferAttribute, sw = g.getAttribute("skinWeight") as THREE.BufferAttribute;
+      const sk = (def.mesh as THREE.SkinnedMesh).skeleton;
+      const toJoint = sk.bones.map((b) => (b.name.startsWith("FACIAL_") ? headIndex : (at.get(b.name) ?? headIndex)));
+      const nm = new THREE.Matrix3().getNormalMatrix(def.toModel);
+      const face = def.part === "face" && (def.mesh.material as THREE.Material).name === "head";
+      for (let i = 0; i < pos.count; i++) {
+        const k = base + i;
+        v.fromBufferAttribute(pos, i).applyMatrix4(def.toModel).toArray(positions, k * 3);
+        v.fromBufferAttribute(nrm, i).applyMatrix3(nm).normalize().toArray(normals, k * 3);
+        if (uv) { uvs[k * 2] = uv.getX(i); uvs[k * 2 + 1] = uv.getY(i); }
+        // up to 4 influences, the FACIAL_ joints merged into the head
+        const w = new Map<number, number>();
+        for (let c = 0; c < 4; c++) {
+          const wt = sw.getComponent(i, c);
+          if (wt > 0) w.set(toJoint[si.getComponent(i, c)], (w.get(toJoint[si.getComponent(i, c)]) ?? 0) + wt);
+        }
+        [...w].sort((a, b) => b[1] - a[1]).slice(0, 4).forEach(([j, wt], c) => { joints[k * 4 + c] = j; weights[k * 4 + c] = wt; });
+        if (face && def.geo.length) {
+          const x = positions[k * 3], y = positions[k * 3 + 1], z = positions[k * 3 + 2];
+          const e = ears?.[def.geo[i]] ?? 0;
+          if (e > 0.5) { ear[x >= 0 ? 0 : 1].add(new THREE.Vector3(x, y, z)); earN[x >= 0 ? 0 : 1]++; }
+          if ((mouth?.[def.geo[i]] ?? 0) > 0.5 && Math.abs(x) < 0.025) { lips.push(k); lipFront = Math.max(lipFront, z); }
+        }
+      }
+      const index = g.index!;
+      for (let i = 0; i < index.count; i++) tris.push(base + index.getX(i));
+      base += pos.count;
+    }
+    // eye centres: the eyeballs' mean, per side
+    const eye = [new THREE.Vector3(), new THREE.Vector3()], eyeN = [0, 0];
+    for (const def of this.deformables) {
+      const mats = (Array.isArray(def.mesh.material) ? def.mesh.material : [def.mesh.material]) as THREE.Material[];
+      if (!mats.some((m) => m.name === "eyeL" || m.name === "eyeR")) continue;
+      const pos = def.mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(def.toModel);
+        eye[v.x >= 0 ? 0 : 1].add(v);
+        eyeN[v.x >= 0 ? 0 : 1]++;
+      }
+    }
+    if (!eyeN[0] || !eyeN[1]) return null;
+    const eL = eye[0].divideScalar(eyeN[0]), eR = eye[1].divideScalar(eyeN[1]);
+    const headJ = new THREE.Vector3(...heads[headIndex]);
+    const earMid = earN[0] && earN[1] ? ear[0].divideScalar(earN[0]).add(ear[1].divideScalar(earN[1])).multiplyScalar(0.5) : headJ.clone().add(new THREE.Vector3(0, 0.06, 0));
+    // the upper lip: the front of the lips at the midline (their middle is about the seam), a little above it
+    const front = lips.filter((k) => positions[k * 3 + 2] > lipFront - 0.012);
+    const mouthAt = front.length
+      ? front.reduce((s, k) => s.add(new THREE.Vector3().fromArray(positions, k * 3)), new THREE.Vector3()).divideScalar(front.length).add(new THREE.Vector3(0, 0.004, 0))
+      : eL.clone().add(eR).multiplyScalar(0.5).add(new THREE.Vector3(0, -0.07, 0.01));
+    return {
+      positions, normals, uvs, joints, weights,
+      triangles: Uint32Array.from(tris),
+      isBody: new Uint8Array(n).fill(1),
+      skeleton: { names, heads },
+      eyes: [eL.toArray() as Vec3, eR.toArray() as Vec3],
+      earMid: earMid.toArray() as Vec3,
+      mouth: mouthAt.toArray() as Vec3,
+    };
+  }
+
+  /** (Re)builds the add-on meshes from the current shape; the caller rebinds. */
+  private buildParts(): void {
+    for (const m of this.partMeshes) {
+      m.removeFromParent();
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
+    this.partMeshes.length = 0;
+    for (const b of this.partBones) b.removeFromParent();
+    this.partBones = [];
+    if (this.partSkeleton) this.skeletons.splice(this.skeletons.indexOf(this.partSkeleton), 1);
+    this.partSkeleton = undefined;
+    const body = this.partsBuilder && this.partsBody();
+    if (!body) return;
+    const parts = this.partsBuilder!(body);
+    if (!parts.length) return;
+    // the skeleton: every joint by name, then the parts' own bones (a tail's chain), placed on the rest pose
+    const bones = body.skeleton.names.map((name) => this.bones.get(name)!);
+    const model = new Map<THREE.Bone, THREE.Matrix4>();
+    for (const part of parts)
+      for (const pb of part.bones ?? []) {
+        const parent = this.bones.get(pb.parent) ?? this.partBones.find((b) => b.name === pb.parent);
+        if (!parent) throw new Error(`Part ${part.name}: unknown parent bone ${pb.parent}`);
+        const bone = new THREE.Bone();
+        bone.name = pb.name;
+        const pm = model.get(parent) ?? this.restModel.get(parent)!;
+        const m = new THREE.Matrix4().makeTranslation(...pb.head);
+        pm.clone().invert().multiply(m).decompose(bone.position, bone.quaternion, bone.scale);
+        model.set(bone, m);
+        parent.add(bone);
+        this.partBones.push(bone);
+      }
+    this.partSkeleton = new THREE.Skeleton([...bones, ...this.partBones]);
+    this.skeletons.push(this.partSkeleton);
+    const neck = this.patternUniforms.uSkinRef.value;
+    for (const part of parts) {
+      const g = createPartGeometry(part);
+      let material: THREE.Material;
+      if (part.kind === "skin" || part.kind === "fin") {
+        // skin-like parts (a tail, a crest): the skin's colour at the neck and its pattern
+        const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(neck.x, neck.y, neck.z), roughness: 0.6, side: part.kind === "fin" ? THREE.DoubleSide : THREE.FrontSide });
+        mat.name = "skin_part";
+        skinShader(mat, g, this.patternUniforms);
+        const pp = g.getAttribute("patternPos") as THREE.BufferAttribute;
+        for (let i = 0; i < part.positions.length; i += 3) pp.setXYZ(i / 3, part.positions[i], part.positions[i + 1], -part.positions[i + 2]);
+        material = mat;
+      } else material = createPartMaterial(part, undefined as never);
+      const mesh = new THREE.SkinnedMesh(g, material);
+      mesh.name = part.name;
+      mesh.userData.partKind = part.kind;
+      mesh.castShadow = mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      this.object.add(mesh);
+      mesh.bind(this.partSkeleton, mesh.matrixWorld);
+      this.partMeshes.push(mesh);
+    }
+  }
+
+  /**
+   * Where the skin pattern is drawn: each skin vertex's place on the shaped rest pose (model space, +Z back as
+   * racepatterns.ts wants), the head joint and the body's scale (patterns are sized for a 1.7 m body), and the
+   * mouth region (lips stay bare).
+   */
+  private patternSpace(newModel: Map<THREE.Bone, THREE.Matrix4>): void {
+    const v = new THREE.Vector3();
+    const headBone = this.bones.get("head");
+    const hj = headBone ? new THREE.Vector3().setFromMatrixPosition(newModel.get(headBone)!) : new THREE.Vector3(0, 1.55, 0);
+    this.patternUniforms.uBind.value.set(0, Math.max(0.3, hj.y / 1.55), hj.y, -hj.z);
+    const mouth = this.set.regionMask("mouth");
+    for (const def of this.deformables) {
+      const g = def.mesh.geometry;
+      const pp = g.getAttribute("patternPos") as THREE.BufferAttribute | undefined;
+      if (!pp) continue;
+      const arr = (g.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
+      const out = pp.array as Float32Array;
+      for (let i = 0; i < arr.length; i += 3) {
+        v.fromArray(arr, i).applyMatrix4(def.toModel);
+        out[i] = v.x; out[i + 1] = v.y; out[i + 2] = -v.z;
+      }
+      pp.needsUpdate = true;
+      const mm = g.getAttribute("mouthMask") as THREE.BufferAttribute | undefined;
+      if (mm && mouth && def.geo.length) {
+        const m = mm.array as Float32Array;
+        for (let i = 0; i < def.geo.length; i++) m[i] = mouth[def.geo[i]] ?? 0;
+        mm.needsUpdate = true;
+      }
+    }
+  }
+
+  /** Per joint of a skeleton: its index in the race map (-1 if absent). */
+  private raceJointsOf(skeleton: THREE.Skeleton, map: RaceMap): Int32Array {
+    let out = this.raceJoints.get(skeleton);
+    if (!out || out.length !== skeleton.bones.length) {
+      out = Int32Array.from(skeleton.bones.map((b) => map.index.get(b.name) ?? -1));
+      this.raceJoints.set(skeleton, out);
+    }
+    return out;
   }
 
   // ------------------------------------------------------------------ Actors wardrobe
@@ -1725,6 +2162,26 @@ export class MetaHuman {
         arr[i * 3 + 1] = c.rest[i * 3 + 1] + v.y;
         arr[i * 3 + 2] = c.rest[i * 3 + 2] + v.z;
       }
+      // a race's head scale and proportions: the cards move with the head joint
+      const map = this.raceMap;
+      const head = map?.index.get("head");
+      if (map && head !== undefined) {
+        const inv = c.model.clone().invert();
+        const p = [0, 0, 0];
+        const fe = this.raceFaceEdit;
+        for (let i = 0; i < c.rest.length / 3; i++) {
+          v.fromArray(arr, i * 3).applyMatrix4(c.model);
+          p[0] = v.x; p[1] = v.y; p[2] = v.z;
+          // brows and beards ride on the face's regions (card point = its face vertex). Ear tips are left out:
+          // hair lying over an ear would be dragged into a long spike; the tip pokes through the hair instead.
+          if (fe && c.geo.length) {
+            const g = c.geo[i];
+            for (const r of fe.regions) regionEdit(p, r.mask[g], r.frames, r.edit);
+          }
+          map.point(p[0], p[1], p[2], [head], [1], p);
+          v.set(p[0], p[1], p[2]).applyMatrix4(inv).toArray(arr, i * 3);
+        }
+      }
       pos.needsUpdate = true;
       c.mesh.geometry.computeBoundingSphere();
     }
@@ -2040,25 +2497,71 @@ function weldedNormals(index: ArrayLike<number>, pos: Float32Array, weld: Uint32
  * skin softens but one lobe shows as wet lips and tear streaks, so roughness is floored at 0.45. The head also takes
  * the scalp colour under hair cards (MetaHuman.updateScalp: attribute hairCover, uniform in userData.scalp).
  */
-function skinShader(mat: THREE.MeshStandardMaterial, g: THREE.BufferGeometry): void {
+function skinShader(mat: THREE.MeshStandardMaterial, g: THREE.BufferGeometry, pattern: SkinPatternUniforms): void {
   const head = mat.name === "head";
   const scalp = { value: new THREE.Color() };
   if (head) {
     mat.userData.scalp = scalp;
     if (!g.getAttribute("hairCover")) g.setAttribute("hairCover", new THREE.BufferAttribute(new Float32Array(g.getAttribute("position").count), 1));
+    if (!g.getAttribute("mouthMask")) g.setAttribute("mouthMask", new THREE.BufferAttribute(new Float32Array(g.getAttribute("position").count), 1));
   }
+  if (!g.getAttribute("patternPos")) g.setAttribute("patternPos", new THREE.BufferAttribute(new Float32Array(g.getAttribute("position").count * 3), 3));
   mat.onBeforeCompile = (sh) => {
-    sh.fragmentShader = sh.fragmentShader.replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = max( roughnessFactor, 0.45 );");
-    if (!head) return;
-    sh.uniforms.scalpColour = scalp;
+    Object.assign(sh.uniforms, pattern);
     sh.vertexShader = sh.vertexShader
-      .replace("#include <common>", "#include <common>\nattribute float hairCover;\nvarying float vHairCover;")
-      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvHairCover = hairCover;");
+      .replace("#include <common>", "#include <common>\nattribute vec3 patternPos;\nvarying vec3 vBind;" + (head ? "\nattribute float hairCover;\nvarying float vHairCover;\nattribute float mouthMask;\nvarying float vMouth;" : ""))
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvBind = patternPos;" + (head ? "\nvHairCover = hairCover;\nvMouth = mouthMask;" : ""));
+    // Fantasy skin pattern (racepatterns.ts) on the colour; lips (redder than the neck, in the mouth region) stay bare.
+    const lips = head
+      ? "vMouth * smoothstep( 1.1, 1.3, ( diffuseColor.r / max( diffuseColor.g, 1e-4 ) ) / max( uSkinRef.x / max( uSkinRef.y, 1e-4 ), 1e-4 ) )"
+      : "0.0";
     sh.fragmentShader = sh.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform vec3 scalpColour;\nvarying float vHairCover;")
-      .replace("#include <map_fragment>", "#include <map_fragment>\ndiffuseColor.rgb = mix( diffuseColor.rgb, scalpColour, 0.85 * vHairCover );");
+      .replace(
+        "#include <common>",
+        "#include <common>\nuniform vec4 uPattern;\nuniform vec3 uAccent;\nuniform vec4 uBind;\nuniform vec3 uSkinRef;\nvarying vec3 vBind;\n" +
+          (head ? "uniform vec3 scalpColour;\nvarying float vHairCover;\nvarying float vMouth;\n" : "") +
+          GLSL_NOISE +
+          GLSL_PATTERN,
+      )
+      .replace(
+        "#include <map_fragment>",
+        `#include <map_fragment>\nif ( uPattern.x > 0.5 ) diffuseColor.rgb = skinPattern( diffuseColor.rgb, ${lips}, 0.0 );` +
+          (head ? "\ndiffuseColor.rgb = mix( diffuseColor.rgb, scalpColour, 0.85 * vHairCover );" : ""),
+      )
+      .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = max( roughnessFactor, 0.45 );\nif ( sp_rough >= 0.0 ) roughnessFactor = sp_rough;")
+      .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nif ( sp_height != 0.0 ) normal = h_bumpNormal( -vViewPosition, normal, sp_height, gl_FrontFacing ? 1.0 : -1.0 );")
+      .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += sp_emit;");
+    if (head) sh.uniforms.scalpColour = scalp;
   };
   mat.customProgramCacheKey = () => (head ? "metahuman-head" : "metahuman-skin");
+}
+
+/** The shaped body for the part builders (`@actors/human` PartsBody): see MetaHuman.partsBody. */
+export interface MetaHumanPartsBody {
+  positions: Float32Array;
+  normals: Float32Array;
+  triangles: Uint32Array;
+  joints: Uint16Array;
+  weights: Float32Array;
+  uvs: Float32Array;
+  isBody: Uint8Array;
+  skeleton: { names: string[]; heads: Vec3[] };
+  eyes: [Vec3, Vec3];
+  earMid: Vec3;
+  mouth: Vec3;
+}
+
+/** Uniforms of the skin pattern, shared by a character's head and body (racepatterns.ts GLSL_PATTERN). */
+interface SkinPatternUniforms {
+  [name: string]: THREE.IUniform;
+  /** x pattern id, y strength, z seed, w glow */
+  uPattern: { value: THREE.Vector4 };
+  /** the pattern's colour (linear) */
+  uAccent: { value: THREE.Color };
+  /** x ground offset, y body scale (1 = 1.7 m), z/w head joint height and depth (pattern space) */
+  uBind: { value: THREE.Vector4 };
+  /** the face's colour at the neck (linear), to tell lips by their redness */
+  uSkinRef: { value: THREE.Vector3 };
 }
 
 /** Averages a per-vertex value with its mesh neighbours `times` times (welded seams count as one vertex). */
@@ -2095,13 +2598,9 @@ function reNormal(def: Deformable): void {
   nAttr.needsUpdate = true;
 }
 
-/**
- * Hair cards: coverage in the texture's alpha, colour from MetaHuman's melanin model (UE's
- * absorption coefficients for eumelanin/pheomelanin), per-strand variation and grey strands from the
- * atlas' seed channel (stored in red).
- */
-function hairMaterial(src: THREE.MeshStandardMaterial, hair: MetaHumanHair | undefined, alphaTest: number): THREE.MeshStandardMaterial {
-  const h = hair ?? { melanin: 0.5, redness: 0.2, white: 0, roughness: 0.4, groom: "" };
+/** Linear albedo of a hair card from MetaHuman's melanin model (UE's absorption coefficients for eumelanin/pheomelanin). */
+export function hairAlbedo(melanin: number, redness: number): [number, number, number] {
+  const h = { melanin, redness };
   const mel = -Math.log(Math.max(1 - Math.min(Math.max(h.melanin, 0), 1), 1e-4));
   const eu = mel * (1 - h.redness), ph = mel * h.redness;
   const absorb = [eu * 0.506 + ph * 0.343, eu * 0.841 + ph * 0.733, eu * 1.653 + ph * 1.924];
@@ -2116,12 +2615,43 @@ function hairMaterial(src: THREE.MeshStandardMaterial, hair: MetaHumanHair | und
   const luma = lumaOf(lit);
   // Soft knee d / (1 + 0.8d) so pale hair stays below paper white; floor 0.03: even jet-black hair keeps
   // some albedo (and greys among it must not stand out as white on void).
-  const colour = new THREE.Color(
-    ...(lit.map((c) => {
-      const d = c + (luma - c) * 0.4 * (1 - w);
-      return Math.max(0.03, d / (1 + 0.8 * d));
-    }) as [number, number, number]),
-  );
+  return lit.map((c) => {
+    const d = c + (luma - c) * 0.4 * (1 - w);
+    return Math.max(0.03, d / (1 + 0.8 * d));
+  }) as [number, number, number];
+}
+
+/**
+ * Hair that has a colour (sRGB "#rrggbb", e.g. a people's palette): the melanin and redness of MetaHuman's model
+ * that come closest; a colour no melanin makes (green leaves, violet, blue-silver) becomes a dye.
+ */
+export function hairFromColour(hex: string): Pick<MetaHumanHair, "melanin" | "redness" | "dye"> {
+  const want = srgbHexToLinear(hex);
+  const log = (c: number[]) => c.map((x) => Math.log(Math.max(x, 0.005)));
+  const lw = log(want);
+  // hue (red and blue over green, in stops) counts fully, brightness a quarter: the palettes' darks are darker
+  // than any card albedo, and a dark brown must stay a brown, not become a dye
+  let best = { melanin: 0.5, redness: 0.2, err: Infinity, hue: Infinity };
+  for (let i = 0; i <= 50; i++) {
+    for (let j = 0; j <= 30; j++) {
+      const melanin = (i / 50) * 0.99, redness = j / 30;
+      const l = log(hairAlbedo(melanin, redness));
+      const hue = (l[0] - l[1] - (lw[0] - lw[1])) ** 2 + (l[2] - l[1] - (lw[2] - lw[1])) ** 2;
+      const err = hue + 0.25 * (l[1] - lw[1]) ** 2;
+      if (err < best.err) best = { melanin, redness, err, hue };
+    }
+  }
+  // a hue no melanin makes (green leaves, violet, blue-silver): a dye
+  return best.hue > 0.3 ? { melanin: best.melanin, redness: best.redness, dye: hex } : { melanin: best.melanin, redness: best.redness };
+}
+
+/**
+ * Hair cards: coverage in the texture's alpha, colour from MetaHuman's melanin model (or a dye), per-strand
+ * variation and grey strands from the atlas' seed channel (stored in red).
+ */
+function hairMaterial(src: THREE.MeshStandardMaterial, hair: MetaHumanHair | undefined, alphaTest: number): THREE.MeshStandardMaterial {
+  const h = hair ?? { melanin: 0.5, redness: 0.2, white: 0, roughness: 0.4, groom: "" };
+  const colour = new THREE.Color(...(h.dye ? srgbHexToLinear(h.dye) : hairAlbedo(h.melanin, h.redness)));
   const mat = new THREE.MeshStandardMaterial({
     name: src.name,
     color: colour,
@@ -2155,24 +2685,54 @@ function hairMaterial(src: THREE.MeshStandardMaterial, hair: MetaHumanHair | und
   return mat;
 }
 
+interface IrisUniforms {
+  colour: { value: THREE.Color };
+  amount: { value: number };
+  glow: { value: number };
+  pupil: { value: number };
+}
+
+/** Pupil shapes (MetaHuman.setEyes): round, a cat's slit, a goat's bar, none (the whole eye iris). */
+export const METAHUMAN_PUPILS = ["round", "slit", "goat", "none"] as const;
+export type MetaHumanPupil = (typeof METAHUMAN_PUPILS)[number];
+
 /**
  * Iris recolour on the eye material: inside the iris (the eye texture centres it at UV 0.5, radius ~0.205, as the
  * build's eyeMap makes it) the colour becomes the tint times the iris' own brightness pattern.
  */
-function irisTint(mat: THREE.MeshStandardMaterial, uniforms: { colour: { value: THREE.Color }; amount: { value: number } }): void {
+function irisTint(mat: THREE.MeshStandardMaterial, uniforms: IrisUniforms): void {
   mat.onBeforeCompile = (s) => {
     s.uniforms.irisColour = uniforms.colour;
     s.uniforms.irisAmount = uniforms.amount;
+    s.uniforms.irisGlow = uniforms.glow;
+    s.uniforms.irisPupil = uniforms.pupil;
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform vec3 irisColour;\nuniform float irisAmount;")
+      .replace("#include <common>", "#include <common>\nuniform vec3 irisColour;\nuniform float irisAmount;\nuniform float irisGlow;\nuniform float irisPupil;\nvec3 irisLight;")
       .replace(
         "#include <map_fragment>",
         `#include <map_fragment>
-         float irisR = distance( vMapUv, vec2( 0.5 ) );
-         float irisIn = irisAmount * ( 1.0 - smoothstep( 0.19, 0.215, irisR ) ) * smoothstep( 0.05, 0.08, irisR );
+         vec2 irisD = vMapUv - vec2( 0.5 );
+         float irisR = length( irisD );
+         float irisDisc = 1.0 - smoothstep( 0.19, 0.215, irisR );
+         float irisIn = irisAmount * irisDisc * smoothstep( 0.05, 0.08, irisR );
          float irisL = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
-         diffuseColor.rgb = mix( diffuseColor.rgb, irisColour * clamp( irisL * 9.0, 0.0, 1.6 ), irisIn );`,
-      );
+         diffuseColor.rgb = mix( diffuseColor.rgb, irisColour * clamp( irisL * 9.0, 0.0, 1.6 ), irisIn );
+         // pupil shapes (1 slit, 2 goat, 3 none): the round pupil becomes iris (its colour from a ring around it),
+         // then the shape is cut dark again
+         vec3 irisRing = texture2D( map, vec2( 0.5 ) + normalize( irisD + vec2( 1e-4 ) ) * 0.12 ).rgb;
+         irisRing = mix( irisRing, irisColour * clamp( dot( irisRing, vec3( 0.2126, 0.7152, 0.0722 ) ) * 9.0, 0.0, 1.6 ), irisAmount );
+         if ( irisPupil > 0.5 ) {
+           float round = 1.0 - smoothstep( 0.075, 0.095, irisR );
+           diffuseColor.rgb = mix( diffuseColor.rgb, irisRing * 0.85, round );
+           float cut = 0.0;
+           if ( irisPupil < 1.5 ) cut = 1.0 - smoothstep( 0.0, 0.006, length( vec2( irisD.x * 7.0, irisD.y ) ) - 0.13 );
+           else if ( irisPupil < 2.5 ) cut = 1.0 - smoothstep( 0.0, 0.006, length( vec2( irisD.x, irisD.y * 3.2 ) ) - 0.11 );
+           diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.01 ), cut * irisDisc );
+           irisDisc *= 1.0 - cut;
+         }
+         irisLight = diffuseColor.rgb * irisDisc * smoothstep( 0.0, 0.04, irisR - ( irisPupil > 0.5 ? 0.0 : 0.07 ) );`,
+      )
+      .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += irisLight * irisGlow * 6.0;");
   };
   mat.customProgramCacheKey = () => "metahuman-iris";
 }
