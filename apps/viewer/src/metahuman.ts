@@ -15,6 +15,14 @@ const view = document.getElementById("view")!;
 const PACK = `${import.meta.env.BASE_URL}packs/human/manifest.json`;
 
 panel.className = "dog-panel mh-panel";
+// The body controls shown first; the measurements sit folded below them.
+const MAIN_BODY = ["Height", "Masculine/Feminine", "Fat", "Muscularity"];
+const MAIN_RANGE: Record<string, { min: number; max: number }> = {
+  Height: { min: 148, max: 198 },
+  "Masculine/Feminine": { min: -2, max: 2 },
+  Fat: { min: -2, max: 2 },
+  Muscularity: { min: -2, max: 2 },
+};
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
 void (async () => {
@@ -30,6 +38,8 @@ void (async () => {
 async function start(baseUrl: string): Promise<void> {
   const stage = new CharacterStage(view);
   const [set, runtime] = await Promise.all([MetaHumanSet.load(baseUrl), ActorRuntime.shared(PACK).catch(() => undefined)]);
+  // body sliders span where people are (the characters' range, padded), not the controls' far extremes
+  const ranges = await set.bodyRanges();
   const clips = (runtime?.clipDefs ?? []).map((c) => c.name);
   // "Create": a character from parameters (MetaHuman Creator's face model, body controls, hair library, eyes)
   const CREATE = "(create)";
@@ -86,13 +96,11 @@ async function start(baseUrl: string): Promise<void> {
       ${faceSection(mh)}
       ${id === CREATE ? lookSection(mh) : ""}
       <h2>Body <button data-reset style="float:right;font-size:11px;padding:1px 7px">reset</button></h2>
-      ${(mh?.controls ?? [])
-        .map((c) => {
-          const step = c.max - c.min > 10 ? 0.5 : 0.05;
-          return `<label title="${esc(c.name)}: ${c.min} … ${c.max} (this character: ${c.own})"><span>${esc(c.name)}</span>
-            <input type="range" min="${c.min}" max="${c.max}" step="${step}" value="${c.value}" data-control="${esc(c.name)}"><span>${c.value.toFixed(step < 0.1 ? 2 : 1)}</span></label>`;
-        })
-        .join("")}`;
+      ${(mh?.controls ?? []).filter((c) => MAIN_BODY.includes(c.name)).map(bodySlider).join("")}
+      <details data-group="measurements" ${panel.querySelector("details[data-group=measurements][open]") ? "open" : ""}><summary>Measurements</summary>
+      <p class="note">MetaHuman Creator's measurements. Each one also brings the proportions that usually come with it, so the other numbers here don't follow: change one or two, not all.</p>
+      ${(mh?.controls ?? []).filter((c) => !MAIN_BODY.includes(c.name)).map(bodySlider).join("")}
+      </details>`;
     panel.querySelector<HTMLSelectElement>("[data-character]")!.onchange = (e) => {
       id = (e.target as HTMLSelectElement).value;
       const url = new URL(location.href);
@@ -184,6 +192,15 @@ async function start(baseUrl: string): Promise<void> {
     });
   }
 
+  /** One body control slider over where people are (MetaHumanSet.bodyRanges; the main four symmetric). */
+  function bodySlider(c: MetaHuman["controls"][number]): string {
+    const r = MAIN_RANGE[c.name] ?? ranges[c.name] ?? c;
+    const min = Math.min(r.min, c.value), max = Math.max(r.max, c.value);
+    const step = c.max - c.min > 10 ? 0.5 : 0.05;
+    return `<label title="${esc(c.name)}: ${min.toFixed(1)} … ${max.toFixed(1)} (MetaHuman allows ${c.min} … ${c.max}; this character: ${c.own})"><span>${esc(c.name)}</span>
+      <input type="range" min="${min}" max="${max}" step="${step}" value="${c.value}" data-control="${esc(c.name)}"><span>${c.value.toFixed(step < 0.1 ? 2 : 1)}</span></label>`;
+  }
+
   /** The Actors human pack's garments, fitted onto the MetaHuman (ctrl-click for several). */
   function wardrobeSection(mh: MetaHuman | undefined): string {
     if (!mh || !runtime) return "";
@@ -240,7 +257,7 @@ async function start(baseUrl: string): Promise<void> {
           .map((f) => {
             const v = mh.face[f.name] ?? 0;
             const label = f.name.slice(f.name.indexOf(".") + 1);
-            return `<label title="${esc(f.name)} (${f.kind})"><span>${esc(label)}</span><input type="range" min="-6" max="6" step="0.05" value="${v}" data-face="${esc(f.name)}"><span>${v.toFixed(2)}</span></label>`;
+            return `<label title="${esc(f.name)} (${f.kind})"><span>${esc(label)}</span><input type="range" min="-3" max="3" step="0.05" value="${v}" data-face="${esc(f.name)}"><span>${v.toFixed(2)}</span></label>`;
           })
           .join("")}</details>`;
       })
@@ -261,8 +278,14 @@ function hairColour(mh: MetaHuman): Pick<MetaHumanHair, "melanin" | "redness" | 
 function randomSpec(set: MetaHumanSet): MetaHumanSpec {
   const r = Math.random;
   const pick = <T>(a: T[]): T | undefined => a[Math.floor(r() * a.length)];
-  const masc = r() * 3 - 1.5; // Masculine/Feminine: negative = masculine
-  const body: Record<string, number> = { "Masculine/Feminine": masc, Height: 160 + r() * 28 - masc * 6, Fat: r() * 2.4 - 1, Muscularity: r() * 2 - 1 };
+  const masc = r() * 3.2 - 1.6; // Masculine/Feminine: negative = masculine
+  // a few controls only: each one brings the proportions that come with it, so setting many at once overshoots
+  const body: Record<string, number> = {
+    "Masculine/Feminine": masc,
+    Height: 168 + (r() + r() - 1) * 16 - masc * 7,
+    Fat: (r() + r() - 1) * 1.8,
+    Muscularity: (r() + r() - 1) * 1.6,
+  };
   // skin tone and hair melanin go together loosely (dark skin rarely has light hair)
   const tone = r();
   const skin = set.skinLibrary.length ? { texture: pick(set.skinLibrary)!.id, tone, undertone: r() } : undefined;
