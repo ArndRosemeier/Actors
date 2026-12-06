@@ -111,8 +111,9 @@ export class ActorRuntime {
   readonly basePositions: Float32Array;
   /** See `ActorPackManifest.garmentVertexOf`. */
   readonly garmentVertexOf?: Uint32Array;
-  private readonly baseJoints?: Uint16Array;
-  private readonly baseWeights?: Float32Array;
+  /** Skinning of the base body per base vertex (4 joints, 4 weights each), if the pack has a skeleton. */
+  readonly baseJoints?: Uint16Array;
+  readonly baseWeights?: Float32Array;
   private readonly proxySkins = new Map<string, { joints: Uint16Array; weights: Float32Array }>();
   private readonly loadingMeshes = new Map<string, Promise<MeshData>>();
   private readonly masks = new Map<string, Float32Array>();

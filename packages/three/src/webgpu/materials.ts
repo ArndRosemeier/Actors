@@ -544,7 +544,14 @@ const collidersGraph = once(() => {
           // points along the thigh there, and the cloth, skinned between the legs, belongs on top).
           const side = n.sub(axis.mul(dot(n, axis))).toVar();
           const up = vec3(0, 1, 0).sub(axis.mul(axis.y));
-          const m = mix(side, up, smoothstep(0.3, 0.8, float(1).sub(abs(axis.y)))).toVar();
+          // On a level leg: cloth beside it goes out sideways, cloth above or below it goes up (see colliders.ts).
+          const rad0 = d.div(max(dist, 1e-5)).toVar();
+          const rad1 = vec3(rad0.x, max(rad0.y, 0), rad0.z).toVar();
+          const rad = rad1.sub(axis.mul(dot(rad1, axis))).toVar();
+          const rl = rad.length().toVar();
+          const lapMix = smoothstep(0.4, 0.8, rl).mul(float(1).sub(smoothstep(0.6, 0.95, rad.y.div(max(rl, 1e-4)))));
+          const lap = select(rl.greaterThan(1e-4), mix(up, rad.div(max(rl, 1e-4)), lapMix), up);
+          const m = mix(side, lap, smoothstep(0.3, 0.8, float(1).sub(abs(axis.y)))).toVar();
           // Cloth swung into a leg stops at it, back the way it swung (see colliders.ts).
           const back0 = vec3(swayO.x.negate(), 0, swayO.y.negate());
           const back = back0.sub(axis.mul(dot(back0, axis))).toVar();
@@ -562,7 +569,8 @@ const collidersGraph = once(() => {
         });
       });
     }
-    return p;
+    // Held to the body (see shells.ts): neither swung nor pushed.
+    return mix(p, swayFrom, attribute("clothHeld", "float"));
   })();
 });
 

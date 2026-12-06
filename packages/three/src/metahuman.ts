@@ -10,9 +10,11 @@
 // MetaHumans share) through `Retargeter`, on a fitted skeleton built from the MetaHuman bones.
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { type ActorRuntime, type Clip, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, createPose, fitProxy, proxySkin, quatFromTo } from "@actors/core";
-import { createClothMaterial } from "./materials";
+import { type ActorRuntime, type Clip, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, computeNormals, createPose, fitProxy, proxySkin, quatFromTo } from "@actors/core";
+import { clothLayerDepths, createClothMaterial, setClothLayerDepth } from "./materials";
 import { MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders";
+import { RayTargets, TriangleGrid, coveredVertices } from "./coverage";
+import { type ShellCache, type ShellGarment, type ShellInput, type ShellUnder, type VertexAffine, bindShells, bodySurface, boneDualQuats, boundAffine, dqsAffine, jointAffines, lbsAffine, legHold, legShare, poseShells, seamWeld, vertexNeighbours } from "./shells";
 import { garmentLayer } from "./layers";
 
 export interface MetaHumanControl {
@@ -784,6 +786,23 @@ export class MetaHuman {
   private readonly colliders = createColliderUniforms();
   private readonly worn = new Map<string, Worn>();
   private wearing?: { runtime: ActorRuntime; map: MakeHumanMap };
+  private shellsOn = true;
+  private shellToSkin = true;
+  private shellReach = 3;
+  private shellCap = true;
+  private shellHold: [number, number, number] = [0.25, 0.6, 0];
+  /** Worn garments as shells over the posed body (null: bind again before the next pose). */
+  private shellBound: ShellGarment[] | null = null;
+  private shellCache: ShellCache = {};
+  private shellBody?: Float32Array;
+  /** Fitted positions of the worn garments (the shells write the drawn ones every frame). */
+  private readonly shellRest = new Map<string, Float32Array>();
+  /** The makehuman map's joints, skinning the pack's base body on this skeleton (the shells' anchors). */
+  private anchors?: THREE.Skeleton;
+  /** `object`'s world matrix when the skeletons were last bound (rebind). */
+  private readonly restWorld = new THREE.Matrix4();
+  private baseTopology?: { runtime: ActorRuntime; triangles: Uint32Array; neighbours: { start: Uint32Array; list: Uint32Array } };
+  private jointBuffers = new Map<THREE.Skeleton, Float64Array>();
   body: Record<string, number>;
   /** Face slider values (MetaHumanSet.faceSliders; missing = the character's own). */
   face: Record<string, number>;
@@ -1299,6 +1318,7 @@ export class MetaHuman {
       w.mesh.geometry.dispose();
       (w.mesh.material as THREE.Material).dispose();
       this.skeletons.splice(this.skeletons.indexOf(w.mesh.skeleton), 1);
+      this.jointBuffers.delete(w.mesh.skeleton);
       this.worn.delete(name);
     }
     const want = names.filter((n) => !this.worn.has(n));
@@ -1312,8 +1332,192 @@ export class MetaHuman {
       this.skeletons.push(mesh.skeleton);
       this.worn.set(data.def.name, { data, mesh });
     }
+    if (!this.anchors) {
+      this.anchors = new THREE.Skeleton(map.joints.map((j) => this.bones.get(j) ?? this.bones.get("pelvis")!));
+      this.skeletons.push(this.anchors);
+    }
+    this.restoreShells();
+    this.measureLegs();
     this.cover();
     this.rebind();
+  }
+
+  /**
+   * Whether the worn Actors garments are held to the posed body as shells (default on): every frame each garment
+   * vertex is placed over its spot of the posed skin at its own height, and outer garments lie further out than inner
+   * ones, so neither the skin nor an inner garment shows through. Off: garments are skinned on their own.
+   */
+  get garmentShells(): boolean {
+    return this.shellsOn;
+  }
+  set garmentShells(on: boolean) {
+    if (on === this.shellsOn) return;
+    this.shellsOn = on;
+    if (!on) this.restoreShells();
+  }
+
+  /** Back to the fitted positions (the shells bind again before the next pose). */
+  private restoreShells(): void {
+    for (const [name, { mesh }] of this.worn) {
+      let rest = this.shellRest.get(name);
+      const attr = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+      if (!rest || rest.length !== attr.array.length) this.shellRest.set(name, (rest = Float32Array.from(attr.array as Float32Array)));
+      else (attr.array as Float32Array).set(rest), (attr.needsUpdate = true);
+      const held = mesh.geometry.getAttribute("clothHeld") as THREE.BufferAttribute | undefined;
+      if (held) ((held.array as Float32Array).fill(0), (held.needsUpdate = true));
+    }
+    for (const name of [...this.shellRest.keys()]) if (!this.worn.has(name)) this.shellRest.delete(name);
+    // Every triangle again and no layer depth (the shells' cover cut and depths are made when they bind).
+    for (const { data, mesh } of this.worn.values()) {
+      if (mesh.geometry.index?.array !== data.indices) mesh.geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
+      setClothLayerDepth(mesh.material as THREE.Material, 0);
+    }
+    this.shellBound = null;
+  }
+
+  /** The pack's base body triangles (base vertex indices) and vertex neighbours. */
+  private topology(runtime: ActorRuntime): { triangles: Uint32Array; neighbours: { start: Uint32Array; list: Uint32Array } } | null {
+    if (this.baseTopology?.runtime === runtime) return this.baseTopology;
+    const body = runtime.meshes.find((m) => m.def.role === "body" && m.def.source.kind === "base" && !m.stencil);
+    if (!body) return null;
+    const triangles = Uint32Array.from(body.indices, (i) => body.map[i]);
+    this.baseTopology = { runtime, triangles, neighbours: vertexNeighbours(runtime.manifest.vertexCount, triangles) };
+    return this.baseTopology;
+  }
+
+  /** Binds the worn garments as shells over the pack's base body as it lies on this MetaHuman now. */
+  private bindShells(runtime: ActorRuntime, map: MakeHumanMap): ShellGarment[] {
+    const topo = this.topology(runtime);
+    if (!topo) return [];
+    const base = this.mappedBase(map);
+    const inputs: ShellInput[] = [];
+    const under: ShellUnder[] = [];
+    const rank = new Map<number, number>();
+    let leg: Float32Array | undefined;
+    for (const [name, { data, mesh }] of this.worn) {
+      // Layers as ThreeActor.depthOrder: garment layer, then the order worn.
+      const layer = garmentLayer(data.def);
+      const r = rank.get(layer) ?? 0;
+      rank.set(layer, r + 1);
+      const order = layer + r * 0.25;
+      const pos = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+      const src = data.def.source;
+      if (data.stencil) continue;
+      if (src.kind !== "proxy") {
+        // Body-cut garments (tights, socks, briefs) lie on the skin under the held ones.
+        under.push({ order, rest: pos.array as Float32Array, base: data.map });
+        continue;
+      }
+      const binding = runtime.proxies.get(src.proxy);
+      const rest = this.shellRest.get(name);
+      if (!binding || !rest || rest.length !== pos.array.length) continue;
+      let hold: Float32Array | null = null;
+      if (mesh.geometry.getAttribute("clothHeld")) {
+        leg ??= legShare(map.skinJoints, map.skinWeights, map.count, map.joints);
+        hold = legHold(data.map, binding.refs, leg, topo.neighbours, ...this.shellHold);
+      }
+      const n = rest.length / 3;
+      inputs.push({
+        name,
+        order,
+        rest,
+        map: data.map,
+        refs: binding.refs,
+        weights: binding.weights,
+        weld: seamWeld(Uint32Array.from({ length: n }, (_, i) => i), rest),
+        joints: mesh.geometry.getAttribute("skinIndex").array,
+        skinWeights: mesh.geometry.getAttribute("skinWeight").array,
+        positions: pos.array as Float32Array,
+        hold,
+      });
+    }
+    this.shellBody = base;
+    // Normals as the pack's own (core computeNormals over every base mesh, so the helper geometry has them too).
+    const normals = computeNormals(base, map.count, runtime.meshes.filter((m) => m.def.source.kind === "base" && !m.stencil));
+    // Without the pack's rest-pose layer fit, garments start further inside each other here: lift further, space wider.
+    const bound = bindShells(inputs, bodySurface(base, normals, map.count, topo.triangles, topo.neighbours), under, { layerGap: 0.004, maxLift: 0.06, toSkin: this.shellToSkin, reachRings: this.shellReach, capInner: this.shellCap });
+    // Loose garments: the parts held to the body are neither swung nor pushed by the leg colliders.
+    for (const s of bound) {
+      const held = s.hold && (this.worn.get(s.name)!.mesh.geometry.getAttribute("clothHeld") as THREE.BufferAttribute);
+      if (held) ((held.array as Float32Array).set(s.hold!), (held.needsUpdate = true));
+    }
+    this.shellCache = {};
+    this.cutCovered(bound, base, map);
+    return bound;
+  }
+
+  /**
+   * Inner garments lose the triangles an opaque outer garment covers all round (as ThreeActor's layer fit): what is
+   * not drawn cannot show through, even where a coarse outer triangle bends below a finer inner one. Found on the
+   * shells at rest (each garment at its bound height), so it holds in every pose.
+   */
+  private cutCovered(bound: ShellGarment[], base: Float32Array, map: MakeHumanMap): void {
+    // The shells at rest: posed with nothing moved (positions then hold the lifted rest shape until the next pose).
+    const still: VertexAffine = (_j, _w, _at, out) => out.set([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+    poseShells(bound, still, base, map.skinJoints, map.skinWeights, map.count, {}, () => still);
+    const rank = new Map<number, number>();
+    const layers: { name: string; data: MeshData; positions: ArrayLike<number>; order: number }[] = [];
+    for (const [name, { data, mesh }] of this.worn) {
+      const layer = garmentLayer(data.def);
+      const r = rank.get(layer) ?? 0;
+      rank.set(layer, r + 1);
+      layers.push({ name, data, positions: mesh.geometry.getAttribute("position").array, order: layer + r * 0.25 });
+    }
+    const seeThrough = (d: MeshData) => !!d.def.tags?.some((t) => t === "sheer" || t === "cutouts" || t === "fabric:lace" || t === "solid");
+    const grids = new Map<string, TriangleGrid>();
+    const gridOf = (l: (typeof layers)[number]) => {
+      let g = grids.get(l.name);
+      if (!g) grids.set(l.name, (g = new TriangleGrid([{ positions: l.positions, indices: l.data.indices }])));
+      return g;
+    };
+    // Outer layers win the depth test over inner ones by a few millimetres per layer (what the cut leaves at its edges).
+    const depths = clothLayerDepths(layers.map((l) => l.order));
+    layers.forEach((l, i) => setClothLayerDepth(this.worn.get(l.name)!.mesh.material as THREE.Material, depths[i]));
+    for (const l of layers) {
+      const mesh = this.worn.get(l.name)!.mesh;
+      const over = layers.filter((o) => o.order > l.order && !seeThrough(o.data));
+      let indices: Uint32Array = l.data.indices;
+      if (over.length && !l.data.def.tags?.includes("solid")) {
+        const covered = coveredVertices(l.positions, l.data.indices, l.data.map.length, new RayTargets(over.map(gridOf)), seamWeld(Uint32Array.from({ length: l.data.map.length }, (_, i) => i), l.positions));
+        const out = new Uint32Array(indices.length);
+        let n = 0;
+        for (let t = 0; t < indices.length; t += 3) {
+          if (covered[indices[t]] && covered[indices[t + 1]] && covered[indices[t + 2]]) continue;
+          (out[n++] = indices[t]), (out[n++] = indices[t + 1]), (out[n++] = indices[t + 2]);
+        }
+        if (n < indices.length) indices = out.slice(0, n);
+      }
+      if (mesh.geometry.index?.array !== indices) mesh.geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    }
+  }
+
+  /** Each frame: the worn garments over the posed body (see garmentShells). */
+  private updateShells(): void {
+    if (!this.shellsOn || !this.wearing || !this.worn.size || !this.anchors) return;
+    const { runtime, map } = this.wearing;
+    this.shellBound ??= this.bindShells(runtime, map);
+    if (!this.shellBound.length) return;
+    this.object.updateMatrixWorld(true);
+    const now = this.object.matrixWorld.clone().invert().elements;
+    const affine = (skeleton: THREE.Skeleton, bind: ArrayLike<number>, bindInverse: ArrayLike<number>): VertexAffine => {
+      skeleton.update();
+      const buf = jointAffines(skeleton.boneMatrices!, skeleton.bones.length, bind, bindInverse, this.jointBuffers.get(skeleton));
+      this.jointBuffers.set(skeleton, buf);
+      return lbsAffine(buf);
+    };
+    // The base body: model space at rest -> model space now (three's linear skinning, as the MetaHuman body).
+    const body = affine(this.anchors, this.restWorld.elements, now);
+    // Garments: dual-quaternion skinning (their cloth materials), in their own space (= model space).
+    const own = new Map<string, VertexAffine>();
+    for (const s of this.shellBound) {
+      const mesh = this.worn.get(s.name)!.mesh;
+      mesh.skeleton.update();
+      const dq = boneDualQuats(mesh.skeleton.boneMatrices!, mesh.skeleton.bones.length, this.jointBuffers.get(mesh.skeleton));
+      this.jointBuffers.set(mesh.skeleton, dq);
+      own.set(s.name, boundAffine(dqsAffine(dq), mesh.bindMatrix.elements, mesh.bindMatrixInverse.elements));
+    }
+    poseShells(this.shellBound, body, this.shellBody!, map.skinJoints, map.skinWeights, map.count, this.shellCache, (s) => own.get(s.name)!);
+    for (const s of this.shellBound) (this.worn.get(s.name)!.mesh.geometry.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
   }
 
   /** The pack's base mesh on this MetaHuman now: per base vertex its surface point (+ offset), model space. */
@@ -1380,6 +1584,8 @@ export class MetaHuman {
     }
     g.setAttribute("skinIndex", new THREE.BufferAttribute(joints, 4));
     g.setAttribute("skinWeight", new THREE.BufferAttribute(weights, 4));
+    // Loose garments: how far each vertex is held to the body (set when the shells bind; 0 = swings, pushed by the legs).
+    if (src.kind === "proxy" && runtime.manifest.proxies.find((p) => p.name === src.proxy)?.legBlend) g.setAttribute("clothHeld", new THREE.BufferAttribute(new Float32Array(data.map.length), 1));
     g.computeVertexNormals();
     const bones = [...used.keys()].map((j) => this.bones.get(map.joints[j]) ?? this.bones.get("pelvis")!);
     const mesh = new THREE.SkinnedMesh(g, this.garmentMaterial(runtime, data));
@@ -1426,10 +1632,45 @@ export class MetaHuman {
     legs.slice(0, MAX_COLLIDERS).forEach(([bone, child, girth], i) => {
       const cap = this.colliders.uCapA.value[i];
       if (!pos(bone, a) || !pos(child, b)) return void (cap.w = 0);
-      if (bone.startsWith("thigh")) a.lerp(b, 0.3); // below the hip joint: the waist and hips keep their shape
-      cap.set(a.x, a.y, a.z, ((this.body[girth] ?? 50) / 100 / (2 * Math.PI)) * 0.95);
+      // Thigh capsules start below the hip joint so the waist and hips keep their shape; a thigh raised level
+      // (seated, crouching) starts nearer the hip, as ThreeActor's.
+      if (bone.startsWith("thigh")) {
+        const level = 1 - Math.abs(b.y - a.y) / Math.max(a.distanceTo(b), 1e-5);
+        a.lerp(b, 0.3 - 0.25 * THREE.MathUtils.smoothstep(level, 0.3, 0.8));
+      }
+      cap.set(a.x, a.y, a.z, this.legRadii.get(bone) ?? ((this.body[girth] ?? 50) / 100 / (2 * Math.PI)) * 0.95);
       this.colliders.uCapB.value[i].copy(b);
     });
+  }
+
+  /**
+   * Capsule radius per leg bone, as ThreeActor's: how far the body surface sits from the bone (80th percentile of
+   * the pack's base body as it lies on this MetaHuman, plus 12 mm). A thigh is no round tube round its bone: the
+   * girth alone left the lap of a seated figure poking through robes.
+   */
+  private readonly legRadii = new Map<string, number>();
+  private measureLegs(): void {
+    this.legRadii.clear();
+    if (!this.wearing) return;
+    const { map } = this.wearing;
+    const base = this.mappedBase(map);
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Vector3();
+    for (const [bone, child] of [["thigh_l", "calf_l"], ["calf_l", "foot_l"], ["thigh_r", "calf_r"], ["calf_r", "foot_r"]]) {
+      const j = map.joints.indexOf(bone);
+      const ra = this.jointRest.get(bone), rb = this.jointRest.get(child);
+      if (j < 0 || !ra || !rb) continue;
+      const seg = new THREE.Line3(a.copy(ra), b.copy(rb));
+      const d: number[] = [];
+      for (let v = 0; v < map.count; v++) {
+        let w = 0;
+        for (let k = 0; k < 4; k++) if (map.skinJoints[v * 4 + k] === j) w = map.skinWeights[v * 4 + k];
+        if (w < 0.6) continue;
+        p.set(base[v * 3], base[v * 3 + 1], base[v * 3 + 2]);
+        d.push(p.distanceTo(seg.closestPointToPoint(p, true, c)));
+      }
+      d.sort((x, y) => x - y);
+      if (d.length) this.legRadii.set(bone, d[Math.floor(d.length * 0.8)] + 0.012);
+    }
   }
 
   /** Refits the worn garments to the body as it is now (after a shape change). */
@@ -1438,11 +1679,15 @@ export class MetaHuman {
     const base = this.mappedBase(this.wearing.map);
     for (const { data, mesh } of this.worn.values()) {
       const attr = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
-      (attr.array as Float32Array).set(this.garmentPositions(this.wearing.runtime, data, base));
+      const fitted = this.garmentPositions(this.wearing.runtime, data, base);
+      (attr.array as Float32Array).set(fitted);
+      this.shellRest.set(data.def.name, fitted);
       attr.needsUpdate = true;
       mesh.geometry.computeVertexNormals();
       mesh.geometry.computeBoundingSphere();
     }
+    this.measureLegs();
+    this.shellBound = null;
   }
 
   /** Hair cards follow the face: each card vertex moves with its neutral face vertex (_mhgeo). */
@@ -1491,6 +1736,7 @@ export class MetaHuman {
       b.scale.copy(r.s);
     }
     this.object.updateMatrixWorld(true);
+    this.restWorld.copy(this.object.matrixWorld);
     for (const s of this.skeletons) s.calculateInverses();
     this.object.traverse((o) => {
       const m = o as THREE.SkinnedMesh;
@@ -1626,6 +1872,7 @@ export class MetaHuman {
     const parentM = pi >= 0 ? this.poseModel(pi, modelQ) : this.parentModel(bone);
     bone.position.copy(new THREE.Vector3(...model).applyMatrix4(parentM.clone().invert()));
     this.updateColliders();
+    this.updateShells();
   }
 
   /** Model matrix of fitted bone i in the current pose (rotation from modelQ, position from the chain). */
