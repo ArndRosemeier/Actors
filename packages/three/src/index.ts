@@ -1896,7 +1896,7 @@ export class ThreeActor {
     const worn = this.rendered.filter(
       (d) => d.def.role === "garment" && d.def.source.kind === "proxy" && this.shown.has(d.def.name) && this.meshes.has(d.def.name),
     );
-    if (worn.length < 2) return out;
+    if (!worn.length) return out;
     const order = new Map(worn.map((d) => [d, this.depthOrder(d)]));
     const grids = new Map<MeshData, TriangleGrid>();
     const gridOf = (d: MeshData) => {
@@ -1907,14 +1907,47 @@ export class ThreeActor {
     const shape = this.lastShape;
     for (const data of worn) {
       if (!data.dominant || data.def.tags?.includes("solid")) continue;
-      const over = worn.filter((d) => order.get(d)! > order.get(data)!);
+      const over = worn.filter((d) => order.get(d)! > order.get(data)! && !seeThrough(d));
       if (!over.length) continue;
       const positions = this.meshes.get(data.def.name)!.geometry.getAttribute("position").array;
       const weld = shape && this.includes(shape, data) ? this.seamWeld(data, this.source(shape, data).positions) : undefined;
       const covered = coveredVertices(positions, lodIndices(data, level), data.map.length, new RayTargets(over.map(gridOf)), weld);
       if (covered.some((v) => v)) out.set(data.def.name, covered);
     }
+    // Skin that garments cover all round is not drawn either, so a limb that comes through a garment
+    // in motion shows the garment behind it, never bare skin. Garments one can see through (sheer, lace,
+    // texture cut-outs) don't count. Found once on the base body (its vertices under some garment) and used by every body mesh.
+    const opaque = worn.filter((d) => !seeThrough(d) && !d.def.tags?.includes("solid"));
+    const skin = this.baseBody();
+    if (opaque.length && shape && skin) {
+      const under = new Uint8Array(this.runtime.manifest.vertexCount);
+      for (const d of opaque) {
+        const binding = this.runtime.proxies.get((d.def.source as { proxy: string }).proxy);
+        if (!binding) continue;
+        for (let i = 0; i < binding.refs.length; i++) if (binding.weights[i] >= 0.1) under[binding.refs[i]] = 1;
+      }
+      const near = this.dilate(Float32Array.from(under), 3);
+      const only = Uint8Array.from(near, (h) => (h ? 1 : 0));
+      const covered = coveredVertices(shape.positions, skin, this.runtime.manifest.vertexCount, new RayTargets(opaque.map(gridOf)), undefined, only);
+      for (const data of this.rendered) {
+        if (data.def.role !== "body" || !data.dominant && data.def.source.kind !== "base") continue;
+        const flags = new Uint8Array(data.map.length);
+        let any = false;
+        for (let i = 0; i < flags.length; i++) if ((flags[i] = covered[data.dominant ? data.dominant[data.map[i]] : data.map[i]])) any = true;
+        if (any) out.set(data.def.name, flags);
+      }
+    }
     return out;
+  }
+
+  private baseTris?: Uint32Array | null;
+
+  /** The base body's triangles in base vertex numbers (its unsubdivided body mesh), null if none. */
+  private baseBody(): Uint32Array | null {
+    if (this.baseTris !== undefined) return this.baseTris;
+    const body = this.runtime.meshes.find((m) => m.def.role === "body" && m.def.source.kind === "base" && !m.stencil);
+    if (!body) return (this.baseTris = null);
+    return (this.baseTris = Uint32Array.from(body.indices, (i) => body.map[i]));
   }
 
   private readonly indexCache = new WeakMap<Uint32Array, THREE.BufferAttribute>();
@@ -2690,6 +2723,11 @@ export class ThreeActor {
 }
 
 /** Eyes, teeth, tongue, lashes, brows: parts whose shadow nobody sees (see ThreeActor.smallPartShadows). */
+/** Garments one can see through somewhere (sheer, lace, texture cut-outs): they hide nothing by rays. */
+function seeThrough(data: MeshData): boolean {
+  return !!data.def.tags?.some((t) => t === "sheer" || t === "cutouts" || t === "fabric:lace");
+}
+
 function isSmallPart(data: MeshData): boolean {
   const { def } = data;
   return def.role === "eyes" || def.material.kind === "teeth" || def.material.kind === "mouth" || !!def.tags?.some((t) => t === "lashes" || t === "brows");
