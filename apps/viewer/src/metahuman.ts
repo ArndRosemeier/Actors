@@ -142,6 +142,10 @@ async function start(baseUrl: string): Promise<void> {
         status("dressing...");
         void mh?.wear(runtime, names).then(() => status(""));
       };
+    const skinSel = panel.querySelector<HTMLSelectElement>("[data-skin]");
+    if (skinSel) skinSel.onchange = () => void mh?.setSkin({ texture: skinSel.value });
+    for (const el of panel.querySelectorAll<HTMLInputElement>("[data-skin-tone]"))
+      el.oninput = () => void mh?.setSkin({ [el.dataset.skinTone as "tone" | "undertone"]: Number(el.value) });
     const iris = panel.querySelector<HTMLSelectElement>("[data-iris]");
     if (iris) iris.onchange = () => void mh?.setEyes({ iris: iris.value });
     const irisColour = panel.querySelector<HTMLInputElement>("[data-iris-colour]");
@@ -209,7 +213,15 @@ async function start(baseUrl: string): Promise<void> {
           .join("")}</select><span></span></label>
          <label class="mh-check"><input type="checkbox" data-iris-on ${mh.eyes.colour ? "checked" : ""}> Recolour <input type="color" data-iris-colour value="${mh.eyes.colour ?? "#4a77a8"}"></label>`
       : "";
-    return `<h2>Hair</h2>${grooms}${colour}${eyes}`;
+    const sk = mh.skin ?? { texture: "000", tone: 0.5, undertone: 0.5 };
+    const skin = set.skinLibrary.length
+      ? `<h2>Skin</h2><label><span>Texture</span><select data-skin>${set.skinLibrary
+          .map((k) => `<option ${k.id === sk.texture ? "selected" : ""} value="${esc(k.id)}" style="background:${k.swatch}">${esc(k.id)}</option>`)
+          .join("")}</select><span></span></label>
+         <label><span>Tone</span><input type="range" min="0" max="1" step="0.01" value="${sk.tone}" data-skin-tone="tone"><span></span></label>
+         <label><span>Undertone</span><input type="range" min="0" max="1" step="0.01" value="${sk.undertone}" data-skin-tone="undertone"><span></span></label>`
+      : "";
+    return `${skin}<h2>Hair</h2>${grooms}${colour}${eyes}`;
   }
 
   /** Face sliders by region (folded), symmetric; values in standard deviations of MetaHuman's own faces. */
@@ -224,7 +236,7 @@ async function start(baseUrl: string): Promise<void> {
           .map((f) => {
             const v = mh.face[f.name] ?? 0;
             const label = f.name.slice(f.name.indexOf(".") + 1);
-            return `<label title="${esc(f.name)} (${f.kind})"><span>${esc(label)}</span><input type="range" min="-3" max="3" step="0.05" value="${v}" data-face="${esc(f.name)}"><span>${v.toFixed(2)}</span></label>`;
+            return `<label title="${esc(f.name)} (${f.kind})"><span>${esc(label)}</span><input type="range" min="-6" max="6" step="0.05" value="${v}" data-face="${esc(f.name)}"><span>${v.toFixed(2)}</span></label>`;
           })
           .join("")}</details>`;
       })
@@ -241,13 +253,16 @@ function hairColour(mh: MetaHuman): Pick<MetaHumanHair, "melanin" | "redness" | 
   return { melanin: h.melanin, redness: h.redness, white: h.white, roughness: h.roughness };
 }
 
-/** A random character: face, a few body proportions, hair from the library and its colour, eyes. */
+/** A random character: face, a few body proportions, skin, hair from the library and its colour, eyes. */
 function randomSpec(set: MetaHumanSet): MetaHumanSpec {
   const r = Math.random;
   const pick = <T>(a: T[]): T | undefined => a[Math.floor(r() * a.length)];
   const masc = r() * 3 - 1.5; // Masculine/Feminine: negative = masculine
   const body: Record<string, number> = { "Masculine/Feminine": masc, Height: 160 + r() * 28 - masc * 6, Fat: r() * 2.4 - 1, Muscularity: r() * 2 - 1 };
-  const melanin = Math.min(0.97, 0.15 + r() * 0.85);
+  // skin tone and hair melanin go together loosely (dark skin rarely has light hair)
+  const tone = r();
+  const skin = set.skinLibrary.length ? { texture: pick(set.skinLibrary)!.id, tone, undertone: r() } : undefined;
+  const melanin = Math.min(0.97, Math.max(0.15 + r() * 0.85, tone * 0.9));
   const colour = { melanin, redness: r() * r() * 0.8, white: r() < 0.2 ? r() * 0.8 : 0, roughness: 0.4 };
   const groom = (kind: MetaHumanHairKind) => pick(set.hairLibrary.filter((g) => g.kind === kind))?.groom;
   const hair: MetaHumanSpec["hair"] = {};
@@ -263,5 +278,5 @@ function randomSpec(set: MetaHumanSet): MetaHumanSpec {
     if (m) hair.mustache = { groom: m, ...colour };
   }
   const recolour = r() < 0.4 ? pick(["#4a77a8", "#6c8a4e", "#7b8b93", "#8a6d3b", "#3f6f86"]) : null;
-  return { face: set.randomFace(), body, hair, eyes: { iris: pick(set.eyeLibrary)?.id, colour: recolour ?? null } };
+  return { face: set.randomFace(), body, hair, eyes: { iris: pick(set.eyeLibrary)?.id, colour: recolour ?? null }, skin };
 }

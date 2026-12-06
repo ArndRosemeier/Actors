@@ -98,12 +98,57 @@ export class MetaHumanSet {
     readonly hairLibrary: { groom: string; kind: MetaHumanHairKind }[] = [],
     /** Irises (eyes/<id>.webp) with a swatch colour each; empty if the set has none. */
     readonly eyeLibrary: { id: string; swatch: string }[] = [],
+    private readonly skinFile?: SkinFile,
   ) {}
+
+  /** MetaHuman Creator's skin textures (skins/<id>.webp): the person's skin detail, with a cheek swatch each. */
+  get skinLibrary(): { id: string; swatch: string }[] {
+    return this.skinFile?.textures.map(({ id, swatch }) => ({ id, swatch })) ?? [];
+  }
+
+  /** The tone grid's cheek swatches (index 0 at each tone), to draw a tone picker: rows = tone, columns = undertone. */
+  get skinTones(): { tone: number; undertone: number; swatch: string }[] {
+    const f = this.skinFile;
+    if (!f) return [];
+    return f.u.flatMap((u, i) => f.v.map((v, j) => ({ tone: u, undertone: v, swatch: f.toneSwatch[i * f.v.length + j] })));
+  }
+
+  private readonly images = new Map<string, Promise<Pixels>>();
+  /** Decoded RGBA pixels of a set file, cached. */
+  pixels(file: string): Promise<Pixels> {
+    let p = this.images.get(file);
+    if (!p) this.images.set(file, (p = decodePixels(this.baseUrl + file)));
+    return p;
+  }
+
+  /**
+   * A skin's face base colour (detail of `texture` x the low-frequency ratio tone(u, v) / tone(reference) of the
+   * tone grid, see PrivateAssets tools/metahuman-build.mjs buildSkinLibrary) and the body tint (linear RGB).
+   */
+  async skinAlbedo(skin: MetaHumanSkin): Promise<{ albedo: Pixels; body: [number, number, number] }> {
+    const f = this.skinFile;
+    if (!f) throw new Error("this MetaHuman set has no skins/index.json");
+    const tex = f.textures.find((t) => t.id === skin.texture);
+    if (!tex) throw new Error(`no skin texture ${skin.texture}`);
+    const [iu0, iu1, tu] = gridWeights(f.u, skin.tone), [iv0, iv1, tv] = gridWeights(f.v, skin.undertone);
+    const at = (i: number, j: number) => i * f.v.length + j;
+    const corners: [number, number][] = [[at(iu0, iv0), (1 - tu) * (1 - tv)], [at(iu1, iv0), tu * (1 - tv)], [at(iu0, iv1), (1 - tu) * tv], [at(iu1, iv1), tu * tv]];
+    const nearest = (axis: number[], x: number) => axis.reduce((best, a, i) => (Math.abs(a - x) < Math.abs(axis[best] - x) ? i : best), 0);
+    const refAt = at(nearest(f.u, f.ref.u), nearest(f.v, f.ref.v)); // the reference tone is a grid entry
+    const [detail, ref, ...grid] = await Promise.all([this.pixels(`skins/${tex.id}.webp`), this.pixels(`skins/${f.tones[refAt]}`), ...corners.map(([k]) => this.pixels(`skins/${f.tones[k]}`))]);
+    const ratio = toneRatio(grid.map((g, k) => ({ px: g.data, w: corners[k][1] })), ref.data, f.toneSize);
+    const neck = [0, 1, 2].map((c) => corners.reduce((s, [k, w]) => s + w * f.toneNeck[k][c], 0) / f.toneNeck[refAt][c]);
+    return {
+      albedo: { data: skinPixels(detail.data, detail.width, detail.height, ratio, f.toneSize), width: detail.width, height: detail.height },
+      // the face's colour where it meets the body, over the body texture's colour there
+      body: [0, 1, 2].map((c) => (neck[c] * tex.neck[c]) / f.bodySeam[c]) as [number, number, number],
+    };
+  }
 
   static async load(baseUrl: string): Promise<MetaHumanSet> {
     const base = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
     const optional = <T>(p: Promise<Response>, read: (r: Response) => Promise<T>) => p.then((r) => (r.ok ? read(r) : undefined)).catch(() => undefined);
-    const [file, data, index, faceFile, faceData, hair, eyes] = await Promise.all([
+    const [file, data, index, faceFile, faceData, hair, eyes, skinFile] = await Promise.all([
       fetch(base + "controls.json").then((r) => r.json() as Promise<ControlsFile>),
       fetch(base + "controls.bin").then((r) => r.arrayBuffer()),
       fetch(base + "index.json").then((r) => (r.ok ? (r.json() as Promise<{ characters: string[] }>) : { characters: [] })),
@@ -111,9 +156,10 @@ export class MetaHumanSet {
       optional(fetch(base + "face.bin"), (r) => r.arrayBuffer()),
       optional(fetch(base + "hair/index.json"), (r) => r.json() as Promise<{ grooms: { groom: string; kind: MetaHumanHairKind }[] }>),
       optional(fetch(base + "eyes/index.json"), (r) => r.json() as Promise<{ eyes: { id: string; swatch: string }[] }>),
+      optional(fetch(base + "skins/index.json"), (r) => r.json() as Promise<SkinFile>),
     ]);
     const face = faceFile && faceData ? faceFile : undefined;
-    return new MetaHumanSet(base, file.controls, index.characters, file, data, face, face && faceData, hair?.grooms ?? [], eyes?.eyes ?? []);
+    return new MetaHumanSet(base, file.controls, index.characters, file, data, face, face && faceData, hair?.grooms ?? [], eyes?.eyes ?? [], skinFile);
   }
 
   private makehumanMap?: Promise<MakeHumanMap>;
@@ -155,10 +201,11 @@ export class MetaHumanSet {
   }
 
   /**
-   * A random face: every slider drawn from a normal distribution (`spread` standard deviations, clamped to
-   * ±2.5). `random` is a [0, 1) source (default Math.random) so a seeded one gives the same face again.
+   * A random face: every slider drawn from a normal distribution (`spread` standard deviations, clamped to ±4;
+   * MetaHuman Creator's presets sit at about 1.1 to 2.6 rms). `random` is a [0, 1) source (default Math.random),
+   * so a seeded one gives the same face again.
    */
-  randomFace(spread = 0.8, random: () => number = Math.random): Record<string, number> {
+  randomFace(spread = 1.1, random: () => number = Math.random): Record<string, number> {
     return randomSliders(this.faceSliders, spread, random);
   }
 
@@ -237,12 +284,113 @@ export function faceDeltas(
   return out;
 }
 
-/** Random slider values: normal with `spread` standard deviations, clamped to ±2.5, rounded to 0.01. */
+/** A skin of MetaHuman Creator's skin system (MetaHuman.setSkin). */
+export interface MetaHumanSkin {
+  /** The person's skin detail: an id of MetaHumanSet.skinLibrary ("000".."152"). */
+  texture: string;
+  /** 0 = lightest .. 1 = darkest (MetaHuman Creator's skin tone u). */
+  tone: number;
+  /** 0 = warm, golden .. 1 = rosy (MetaHuman Creator's skin tone v). */
+  undertone: number;
+}
+interface SkinFile {
+  ref: { u: number; v: number };
+  u: number[];
+  v: number[];
+  toneSize: number;
+  tones: string[];
+  /** Per tone: mean linear colour of the face texture at the face/body seam. */
+  toneNeck: number[][];
+  /** Mean linear colour of the body texture at the seam. */
+  bodySeam: number[];
+  toneSwatch: string[];
+  /** neck: mean linear colour at the face/body seam, at the reference tone. */
+  textures: { id: string; swatch: string; neck: number[] }[];
+}
+/** RGBA pixels, rows from the top of the image. */
+export interface Pixels {
+  data: Uint8ClampedArray;
+  width: number;
+  height: number;
+}
+
+async function decodePixels(url: string): Promise<Pixels> {
+  const blob = await fetch(url).then((r) => {
+    if (!r.ok) throw new Error(`${url}: ${r.status}`);
+    return r.blob();
+  });
+  const bmp = await createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+  const canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(bmp.width, bmp.height) : Object.assign(document.createElement("canvas"), { width: bmp.width, height: bmp.height });
+  const ctx = canvas.getContext("2d") as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+  ctx.drawImage(bmp, 0, 0);
+  bmp.close();
+  return { data: ctx.getImageData(0, 0, canvas.width, canvas.height).data, width: canvas.width, height: canvas.height };
+}
+
+/** The two grid entries around x (clamped to the grid) and the blend weight of the second. */
+export function gridWeights(axis: readonly number[], x: number): [number, number, number] {
+  if (x <= axis[0]) return [0, 0, 0];
+  const last = axis.length - 1;
+  if (x >= axis[last]) return [last, last, 0];
+  let i = 0;
+  while (axis[i + 1] < x) i++;
+  return [i, i + 1, (x - axis[i]) / (axis[i + 1] - axis[i])];
+}
+
+const SRGB_TO_LINEAR = Float32Array.from({ length: 256 }, (_, i) => {
+  const c = i / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+});
+const LINEAR_STEPS = 8192;
+const LINEAR_TO_SRGB = Uint8Array.from({ length: LINEAR_STEPS + 1 }, (_, i) => {
+  const c = i / LINEAR_STEPS;
+  return Math.round((c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055) * 255);
+});
+
+/**
+ * Per texel of a size x size tone map: the weighted blend of grid tones divided by the reference tone (linear RGB,
+ * 3 floats per texel), the factor that moves a skin texture from the reference tone to the blended one.
+ */
+export function toneRatio(grid: readonly { px: ArrayLike<number>; w: number }[], ref: ArrayLike<number>, size: number): Float32Array {
+  const out = new Float32Array(size * size * 3);
+  for (let p = 0; p < size * size; p++) {
+    for (let c = 0; c < 3; c++) {
+      let t = 0;
+      for (const g of grid) if (g.w) t += g.w * SRGB_TO_LINEAR[g.px[p * 4 + c]];
+      out[p * 3 + c] = Math.min(16, t / Math.max(SRGB_TO_LINEAR[ref[p * 4 + c]], 1e-3));
+    }
+  }
+  return out;
+}
+
+/** Skin texture (sRGB RGBA) x a tone ratio map sampled bilinearly (texel centres), multiplied in linear light. */
+export function skinPixels(detail: ArrayLike<number>, width: number, height: number, ratio: Float32Array, size: number): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    const fy = Math.min(size - 1, Math.max(0, ((y + 0.5) / height) * size - 0.5));
+    const y0 = Math.floor(fy), y1 = Math.min(size - 1, y0 + 1), ty = fy - y0;
+    for (let x = 0; x < width; x++) {
+      const fx = Math.min(size - 1, Math.max(0, ((x + 0.5) / width) * size - 0.5));
+      const x0 = Math.floor(fx), x1 = Math.min(size - 1, x0 + 1), tx = fx - x0;
+      const a = (y0 * size + x0) * 3, b = (y0 * size + x1) * 3, c = (y1 * size + x0) * 3, d = (y1 * size + x1) * 3;
+      const o = (y * width + x) * 4;
+      for (let k = 0; k < 3; k++) {
+        const r = (ratio[a + k] * (1 - tx) + ratio[b + k] * tx) * (1 - ty) + (ratio[c + k] * (1 - tx) + ratio[d + k] * tx) * ty;
+        const l = Math.min(1, SRGB_TO_LINEAR[detail[o + k]] * r);
+        out[o + k] = LINEAR_TO_SRGB[Math.round(l * LINEAR_STEPS)];
+      }
+      out[o + 3] = 255;
+    }
+  }
+  return out;
+}
+
+/** Random slider values: normal with `spread` standard deviations, clamped to ±4, rounded to 0.01. */
 export function randomSliders(sliders: readonly { name: string }[], spread: number, random: () => number): Record<string, number> {
   const out: Record<string, number> = {};
   for (const s of sliders) {
     const g = Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
-    out[s.name] = Math.round(Math.max(-2.5, Math.min(2.5, g * spread)) * 100) / 100;
+    out[s.name] = Math.round(Math.max(-4, Math.min(4, g * spread)) * 100) / 100;
   }
   return out;
 }
@@ -282,6 +430,8 @@ export interface MetaHumanSpec {
   hair?: Partial<Record<MetaHumanHairKind, MetaHumanHair>>;
   /** Library iris and an optional recolour (sRGB). */
   eyes?: { iris?: string; colour?: string | null };
+  /** A skin: texture of the set's skin library (MetaHumanSet.skinLibrary) and tone. */
+  skin?: Partial<MetaHumanSkin>;
   /** Wear MetaHuman Creator's default garment. Default true. */
   outfit?: boolean;
 }
@@ -374,6 +524,8 @@ export class MetaHuman {
   body: Record<string, number>;
   /** Face slider values (MetaHumanSet.faceSliders; missing = the character's own). */
   face: Record<string, number>;
+  /** Skin now (setSkin); undefined = the character's own textures. */
+  skin?: MetaHumanSkin;
   /** Eyes now (setEyes): library iris and recolour. */
   eyes: { iris?: string; colour?: string | null } = {};
   private readonly eyeMaterials: THREE.MeshStandardMaterial[] = [];
@@ -424,13 +576,14 @@ export class MetaHuman {
     await Promise.all([
       ...Object.entries(spec.hair ?? {}).map(([kind, h]) => mh.setHair(kind as MetaHumanHairKind, h ?? null)),
       spec.eyes ? mh.setEyes(spec.eyes) : undefined,
+      spec.skin ? mh.setSkin(spec.skin) : undefined,
     ]);
     return mh;
   }
 
   /** The parameters of this character as they are now (to save it, or to create it again). */
   get spec(): MetaHumanSpec {
-    return { face: { ...this.face }, body: { ...this.body }, hair: structuredClone(this.hair), eyes: { ...this.eyes }, outfit: this.outfitOn };
+    return { face: { ...this.face }, body: { ...this.body }, hair: structuredClone(this.hair), eyes: { ...this.eyes }, skin: this.skin && { ...this.skin }, outfit: this.outfitOn };
   }
 
   // ------------------------------------------------------------------ assembly
@@ -633,6 +786,51 @@ export class MetaHuman {
       }
     }
   }
+
+  /**
+   * Skin from MetaHuman Creator's skin system: `texture` = the person's skin detail (MetaHumanSet.skinLibrary),
+   * `tone` 0 (light) .. 1 (dark), `undertone` 0 (warm, golden) .. 1 (rosy). Unset fields keep their value
+   * (first call: texture "000", the Neutral's, at 0.5 / 0.5). Face: composed base colour + the texture's normal map;
+   * body: its own texture tinted to the face's neck.
+   */
+  async setSkin(skin: Partial<MetaHumanSkin>): Promise<void> {
+    const want: MetaHumanSkin = { texture: "000", tone: 0.5, undertone: 0.5, ...this.skin, ...skin };
+    const token = ++this.skinToken;
+    const [{ albedo, body }, normal] = await Promise.all([
+      this.set.skinAlbedo(want),
+      this.skin?.texture === want.texture && this.skinNormal ? this.skinNormal : new THREE.TextureLoader().loadAsync(`${this.set.baseUrl}skins/${want.texture}_n.webp`),
+    ]);
+    if (token !== this.skinToken) return; // a later call won
+    const map = new THREE.DataTexture(albedo.data, albedo.width, albedo.height, THREE.RGBAFormat, THREE.UnsignedByteType);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.flipY = false; // rows run with v, like the glTF maps
+    map.generateMipmaps = true;
+    map.minFilter = THREE.LinearMipmapLinearFilter;
+    map.magFilter = THREE.LinearFilter;
+    map.anisotropy = 4;
+    map.needsUpdate = true;
+    normal.flipY = false;
+    normal.colorSpace = THREE.NoColorSpace;
+    for (const def of this.deformables) {
+      for (const mat of (Array.isArray(def.mesh.material) ? def.mesh.material : [def.mesh.material]) as THREE.MeshStandardMaterial[]) {
+        if (mat.name === "head") {
+          mat.map = map;
+          mat.normalMap = normal;
+          mat.needsUpdate = true;
+        } else if (mat.name === "skin_body") {
+          mat.color.setRGB(body[0], body[1], body[2]); // linear: a ratio multiplying the body's own map
+        }
+      }
+    }
+    if (this.skinMap) this.skinMap.dispose();
+    if (this.skinNormal && this.skinNormal !== normal) this.skinNormal.dispose();
+    this.skinMap = map;
+    this.skinNormal = normal;
+    this.skin = want;
+  }
+  private skinToken = 0;
+  private skinMap?: THREE.Texture;
+  private skinNormal?: THREE.Texture;
 
   /**
    * Eyes: `iris` = an iris of the set's eye library (MetaHumanSet.eyeLibrary, the presets' irises); `colour`
