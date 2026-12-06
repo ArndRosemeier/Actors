@@ -6,7 +6,7 @@
 import { ActorRuntime, ClipLibraryClips } from "@actors/core";
 import { CharacterStage } from "@actors/generator";
 import { RACES, RACE_IDS, type RaceId, type RaceSettings, metaHumanRace, randomMetaHumanRaceLook } from "@actors/human";
-import { METAHUMAN_PUPILS, MetaHuman, MetaHumanSet, type MetaHumanHair, type MetaHumanHairKind, type MetaHumanPupil, type MetaHumanSpec, hairFromColour } from "@actors/three";
+import { METAHUMAN_PUPILS, MetaHuman, MetaHumanSet, type MetaHumanHair, type MetaHumanHairKind, type MetaHumanPupil, type MetaHumanSpec, SKIN_PATTERNS, type SkinPatternId, hairFromColour } from "@actors/three";
 
 const params = new URLSearchParams(location.search);
 // ?base= wins; otherwise the files the Pages build unpacks next to this page (metahuman/), if any.
@@ -253,6 +253,18 @@ async function start(baseUrl: string): Promise<void> {
     const tintOn = panel.querySelector<HTMLInputElement>("[data-tint-on]");
     const tint = panel.querySelector<HTMLInputElement>("[data-tint]");
     if (tintOn && tint) tintOn.onchange = tint.oninput = () => void mh?.setSkin({ tint: tintOn.checked ? tint.value : null });
+    const patKind = panel.querySelector<HTMLSelectElement>("[data-pattern]");
+    const patStrength = panel.querySelector<HTMLInputElement>("[data-pattern-strength]");
+    const patGlow = panel.querySelector<HTMLInputElement>("[data-pattern-glow]");
+    const patColour = panel.querySelector<HTMLInputElement>("[data-pattern-colour]");
+    if (patKind && patStrength && patGlow && patColour)
+      patKind.onchange = patStrength.oninput = patGlow.oninput = patColour.oninput = () =>
+        void mh?.setSkin({
+          pattern:
+            patKind.value === "none"
+              ? null
+              : { kind: patKind.value as SkinPatternId, strength: Number(patStrength.value), glow: Number(patGlow.value), colour: patColour.value, seed: mh?.skin?.pattern?.seed ?? 0 },
+        });
     const glow = panel.querySelector<HTMLInputElement>("[data-eye-glow]");
     if (glow) glow.oninput = () => void mh?.setEyes({ glow: Number(glow.value) });
     const pupil = panel.querySelector<HTMLSelectElement>("[data-pupil]");
@@ -399,7 +411,13 @@ async function start(baseUrl: string): Promise<void> {
           .join("")}</select><span></span></label>
          <label><span>Tone</span><input type="range" min="0" max="1" step="0.01" value="${sk.tone}" data-skin-tone="tone"><span></span></label>
          <label><span>Undertone</span><input type="range" min="0" max="1" step="0.01" value="${sk.undertone}" data-skin-tone="undertone"><span></span></label>
-         <label class="mh-check" title="A colour no human skin has (an orc's green, an umbral's lavender): the skin's mean colour becomes it, its detail stays"><input type="checkbox" data-tint-on ${sk.tint ? "checked" : ""}> Colour <input type="color" data-tint value="${sk.tint ?? "#6b8a46"}"></label>`
+         <label class="mh-check" title="A colour no human skin has (an orc's green, an umbral's lavender): the skin's mean colour becomes it, its detail stays"><input type="checkbox" data-tint-on ${sk.tint ? "checked" : ""}> Colour <input type="color" data-tint value="${sk.tint ?? "#6b8a46"}"></label>
+         <label title="A people's skin: scales, bark, veins, crystals..."><span>Pattern</span><select data-pattern>${Object.keys(SKIN_PATTERNS)
+           .map((p) => `<option ${p === (sk.pattern?.kind ?? "none") ? "selected" : ""}>${p}</option>`)
+           .join("")}</select><span></span></label>
+         <label><span>Strength</span><input type="range" min="0" max="1" step="0.01" value="${sk.pattern?.strength ?? 0.6}" data-pattern-strength><span></span></label>
+         <label><span>Glow</span><input type="range" min="0" max="1.5" step="0.01" value="${sk.pattern?.glow ?? 0}" data-pattern-glow><span></span></label>
+         <label class="mh-check">Pattern colour <input type="color" data-pattern-colour value="${sk.pattern?.colour ?? "#3a2a1a"}"></label>`
       : "";
     return `${peopleSection()}${skin}<h2>Hair</h2>${grooms}${colour}${eyes}`;
   }

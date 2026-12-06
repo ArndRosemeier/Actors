@@ -413,7 +413,7 @@ import { metaHumanRace, randomMetaHumanRaceLook } from "@actors/human";
 const look = randomMetaHumanRaceLook({ race: "goblin" });           // build, skin, hair, eyes from the race's palettes
 const mh = await MetaHuman.create(set, {
   body: look.body,
-  skin: { texture: "012", ...look.skin },                           // tint: an orc's green, an umbral's lavender
+  skin: { texture: "012", ...look.skin },                           // tint (an orc's green) and pattern (scales, bark)
   eyes: { colour: look.eyes.colour, glow: look.eyes.glow, pupil: look.eyes.pupil },
   race: metaHumanRace({ race: "goblin", size: 0.5 }, look.woman),
 });
@@ -421,9 +421,9 @@ const mh = await MetaHuman.create(set, {
 
 - **Proportions**: length and girth per joint (MetaHuman's main joints; twist, corrective and FACIAL_* joints follow theirs), the head scaled with all of its joints, and the height in metres (`height`, the race's world-bible range at `size`, 7% less for women) or a plain `scale`. Feet stay on the ground; clips, hair cards, Actors garments and shells follow.
 - **Face**: offsets on the simple face sliders (`face`) for what real faces do, and **regions** past real faces (`regions`: a face slider group such as `nose`, `jaw`, `chin`, `brows`, `ears` scaled about a pivot and moved, blended in as MetaHuman blends its regions; two-sided regions are mirrored) for a goblin's nose or an orc's jaw. **Pointed ears** (`ear`): the ear pulled into a tip, up and back for elves, out to the side for goblins.
-- **Skin, eyes, hair**: `setSkin({ tint: "#5d7a3a" })` moves the skin's mean colour to a colour no human skin has, keeping its detail; `setEyes({ glow: 0.6, pupil: "slit" })` (round, slit, goat, none); `MetaHumanHair.dye` for hair no melanin makes, `hairFromColour(hex)` turns a palette colour into melanin and redness or a dye.
+- **Skin, eyes, hair**: `setSkin({ tint: "#5d7a3a" })` moves the skin's mean colour to a colour no human skin has, keeping its detail; `setEyes({ glow: 0.6, pupil: "slit" })` (round, slit, goat, none); `MetaHumanHair.dye` for hair no melanin makes, `hairFromColour(hex)` turns a palette colour into melanin and redness or a dye. `setSkin({ pattern: { kind, strength, colour, glow?, seed? } })` draws a people's skin pattern (`SKIN_PATTERNS`: scales, bark, spots, stripes, tattoos, veins, crystals, freckles; racepatterns.ts) in 3D on the shaped rest pose, so it has no UV seams and stays on the skin in motion; lips (redder than the neck, in the mouth region) stay bare.
 - `metaHumanRace({ race, race2, mix, size }, woman)` makes the race from the same tables as the MakeHuman races (bone groups, head scale, ear tips, face features) plus MetaHuman-only face regions; a crossblood blends them. The creator page has a People section (race, crossblood, mix, size) and a race-aware Random.
-- Not yet: skin patterns (scales, bark, glowing veins, crystals), tusks, horns, tails, leaf hair and crests.
+- Not yet: tusks, horns, tails, leaf hair and crests.
 
 ### Actors wardrobe on MetaHumans
 

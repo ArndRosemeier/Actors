@@ -16,6 +16,7 @@ import { MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders
 import { RayTargets, TriangleGrid, coveredVertices } from "./coverage";
 import { type ShellCache, type ShellGarment, type ShellInput, type ShellUnder, type VertexAffine, bindShells, bodySurface, boneDualQuats, boundAffine, dqsAffine, jointAffines, lbsAffine, legHold, legShare, poseShells, seamWeld, vertexNeighbours } from "./shells";
 import { garmentLayer } from "./layers";
+import { GLSL_NOISE, GLSL_PATTERN, SKIN_PATTERNS, type SkinPatternId } from "./racepatterns";
 import { type EarFrame, type MetaHumanRace, type RaceRegion, type RegionFrame, RaceMap, earFrame, earTip, raceShapes, regionEdit, regionFrames } from "./metahumanRace";
 
 export interface MetaHumanControl {
@@ -167,7 +168,7 @@ export class MetaHumanSet {
    * A skin's face base colour (detail of `texture` x the low-frequency ratio tone(u, v) / tone(reference) of the
    * tone grid, see PrivateAssets tools/metahuman-build.mjs buildSkinLibrary) and the body tint (linear RGB).
    */
-  async skinAlbedo(skin: MetaHumanSkin): Promise<{ albedo: Pixels; body: [number, number, number] }> {
+  async skinAlbedo(skin: MetaHumanSkin): Promise<{ albedo: Pixels; body: [number, number, number]; neck: [number, number, number] }> {
     const f = this.skinFile;
     if (!f) throw new Error("this MetaHuman set has no skins/index.json");
     const tex = f.textures.find((t) => t.id === skin.texture);
@@ -188,6 +189,8 @@ export class MetaHumanSet {
       albedo: { data: skinPixels(detail.data, detail.width, detail.height, ratio, f.toneSize), width: detail.width, height: detail.height },
       // the face's colour where it meets the body, over the body texture's colour there
       body: [0, 1, 2].map((c) => (k[c] * neck[c] * tex.neck[c]) / f.bodySeam[c]) as [number, number, number],
+      // the face's own colour at the neck (linear): the reference the skin shader tells redder lips from
+      neck: [0, 1, 2].map((c) => k[c] * neck[c] * tex.neck[c]) as [number, number, number],
     };
   }
 
@@ -481,6 +484,24 @@ export interface MetaHumanSkin {
    * mean colour becomes it and its detail (pores, blood, freckles) stays. null/absent = the tone grid's colour.
    */
   tint?: string | null;
+  /** A fantasy people's skin pattern (scales, bark, veins...), drawn over the skin; null/absent = none. */
+  pattern?: MetaHumanSkinPattern | null;
+}
+
+/**
+ * A skin pattern of racepatterns.ts (the old actors' fantasy skins), in 3D on the shaped rest pose, so it has no UV
+ * seams and stays put while the character moves.
+ */
+export interface MetaHumanSkinPattern {
+  kind: SkinPatternId;
+  /** 0..1 */
+  strength: number;
+  /** The pattern's colour (scales' plates, bark furrows, veins), sRGB "#rrggbb". */
+  colour: string;
+  /** Veins and crystals shine by themselves: 0..1.5. */
+  glow?: number;
+  /** Varies the pattern's layout. */
+  seed?: number;
 }
 
 /** "#rrggbb" (sRGB) as linear RGB. */
@@ -877,6 +898,13 @@ export class MetaHuman {
   /** Eyes now (setEyes): library iris and recolour. */
   eyes: MetaHumanEyes = {};
   private readonly eyeMaterials: THREE.MeshStandardMaterial[] = [];
+  /** The skin pattern's uniforms, shared by every skin material of this character. */
+  private readonly patternUniforms: SkinPatternUniforms = {
+    uPattern: { value: new THREE.Vector4() },
+    uAccent: { value: new THREE.Color() },
+    uBind: { value: new THREE.Vector4(0, 1, 1.55, 0) },
+    uSkinRef: { value: new THREE.Vector3(1, 1, 1) },
+  };
   private eyeTexture?: THREE.Texture;
   private readonly irisUniforms: IrisUniforms = { colour: { value: new THREE.Color() }, amount: { value: 0 }, glow: { value: 0 }, pupil: { value: 0 } };
   /** Hair worn now, per kind (groom and colour). Change with setHair. */
@@ -1194,7 +1222,7 @@ export class MetaHuman {
         if (/skin|head/.test(mat.name)) {
           mat.envMapIntensity = 0.6;
           mat.roughness = 1;
-          skinShader(mat, m.geometry);
+          skinShader(mat, m.geometry, this.patternUniforms);
           // Vertex tangents (the glTFs carry none): without them three derives a tangent frame per pixel, which
           // breaks at UV seams, and MetaHuman's normal maps then show a lit step there (forearm, ankle).
           const g = m.geometry;
@@ -1224,11 +1252,16 @@ export class MetaHuman {
   async setSkin(skin: Partial<MetaHumanSkin>): Promise<void> {
     const want: MetaHumanSkin = { texture: "000", tone: 0.5, undertone: 0.5, ...this.skin, ...skin };
     const token = ++this.skinToken;
-    const [{ albedo, body }, normal] = await Promise.all([
+    const [{ albedo, body, neck }, normal] = await Promise.all([
       this.set.skinAlbedo(want),
       this.skin?.texture === want.texture && this.skinNormal ? this.skinNormal : new THREE.TextureLoader().loadAsync(`${this.set.baseUrl}skins/${want.texture}_n.webp`),
     ]);
     if (token !== this.skinToken) return; // a later call won
+    const pat = want.pattern;
+    const u = this.patternUniforms;
+    u.uPattern.value.set(pat ? SKIN_PATTERNS[pat.kind] ?? 0 : 0, pat ? Math.min(Math.max(pat.strength, 0), 1) : 0, pat?.seed ?? 0, pat?.glow ?? 0);
+    if (pat) u.uAccent.value.setRGB(...srgbHexToLinear(pat.colour));
+    u.uSkinRef.value.set(neck[0], neck[1], neck[2]);
     const map = new THREE.DataTexture(albedo.data, albedo.width, albedo.height, THREE.RGBAFormat, THREE.UnsignedByteType);
     map.colorSpace = THREE.SRGBColorSpace;
     map.flipY = false; // rows run with v, like the glTF maps
@@ -1372,6 +1405,7 @@ export class MetaHuman {
       reNormal(def);
       def.mesh.geometry.computeBoundingSphere();
     }
+    this.patternSpace(newModel);
     // Locals from the new model-space rest; the root bone's parent chain is static.
     for (const b of this.bones.values()) {
       const parent = b.parent as THREE.Bone;
@@ -1488,6 +1522,37 @@ export class MetaHuman {
     for (const b of bones) newModel.get(b)!.setPosition(...map.joint(at.get(b)!));
     this.raceMap = map;
     this.raceFaceEdit = { regions, mask, frames };
+  }
+
+  /**
+   * Where the skin pattern is drawn: each skin vertex's place on the shaped rest pose (model space, +Z back as
+   * racepatterns.ts wants), the head joint and the body's scale (patterns are sized for a 1.7 m body), and the
+   * mouth region (lips stay bare).
+   */
+  private patternSpace(newModel: Map<THREE.Bone, THREE.Matrix4>): void {
+    const v = new THREE.Vector3();
+    const headBone = this.bones.get("head");
+    const hj = headBone ? new THREE.Vector3().setFromMatrixPosition(newModel.get(headBone)!) : new THREE.Vector3(0, 1.55, 0);
+    this.patternUniforms.uBind.value.set(0, Math.max(0.3, hj.y / 1.55), hj.y, -hj.z);
+    const mouth = this.set.regionMask("mouth");
+    for (const def of this.deformables) {
+      const g = def.mesh.geometry;
+      const pp = g.getAttribute("patternPos") as THREE.BufferAttribute | undefined;
+      if (!pp) continue;
+      const arr = (g.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
+      const out = pp.array as Float32Array;
+      for (let i = 0; i < arr.length; i += 3) {
+        v.fromArray(arr, i).applyMatrix4(def.toModel);
+        out[i] = v.x; out[i + 1] = v.y; out[i + 2] = -v.z;
+      }
+      pp.needsUpdate = true;
+      const mm = g.getAttribute("mouthMask") as THREE.BufferAttribute | undefined;
+      if (mm && mouth && def.geo.length) {
+        const m = mm.array as Float32Array;
+        for (let i = 0; i < def.geo.length; i++) m[i] = mouth[def.geo[i]] ?? 0;
+        mm.needsUpdate = true;
+      }
+    }
   }
 
   /** Per joint of a skeleton: its index in the race map (-1 if absent). */
@@ -2220,25 +2285,56 @@ function weldedNormals(index: ArrayLike<number>, pos: Float32Array, weld: Uint32
  * skin softens but one lobe shows as wet lips and tear streaks, so roughness is floored at 0.45. The head also takes
  * the scalp colour under hair cards (MetaHuman.updateScalp: attribute hairCover, uniform in userData.scalp).
  */
-function skinShader(mat: THREE.MeshStandardMaterial, g: THREE.BufferGeometry): void {
+function skinShader(mat: THREE.MeshStandardMaterial, g: THREE.BufferGeometry, pattern: SkinPatternUniforms): void {
   const head = mat.name === "head";
   const scalp = { value: new THREE.Color() };
   if (head) {
     mat.userData.scalp = scalp;
     if (!g.getAttribute("hairCover")) g.setAttribute("hairCover", new THREE.BufferAttribute(new Float32Array(g.getAttribute("position").count), 1));
+    if (!g.getAttribute("mouthMask")) g.setAttribute("mouthMask", new THREE.BufferAttribute(new Float32Array(g.getAttribute("position").count), 1));
   }
+  if (!g.getAttribute("patternPos")) g.setAttribute("patternPos", new THREE.BufferAttribute(new Float32Array(g.getAttribute("position").count * 3), 3));
   mat.onBeforeCompile = (sh) => {
-    sh.fragmentShader = sh.fragmentShader.replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = max( roughnessFactor, 0.45 );");
-    if (!head) return;
-    sh.uniforms.scalpColour = scalp;
+    Object.assign(sh.uniforms, pattern);
     sh.vertexShader = sh.vertexShader
-      .replace("#include <common>", "#include <common>\nattribute float hairCover;\nvarying float vHairCover;")
-      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvHairCover = hairCover;");
+      .replace("#include <common>", "#include <common>\nattribute vec3 patternPos;\nvarying vec3 vBind;" + (head ? "\nattribute float hairCover;\nvarying float vHairCover;\nattribute float mouthMask;\nvarying float vMouth;" : ""))
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvBind = patternPos;" + (head ? "\nvHairCover = hairCover;\nvMouth = mouthMask;" : ""));
+    // Fantasy skin pattern (racepatterns.ts) on the colour; lips (redder than the neck, in the mouth region) stay bare.
+    const lips = head
+      ? "vMouth * smoothstep( 1.1, 1.3, ( diffuseColor.r / max( diffuseColor.g, 1e-4 ) ) / max( uSkinRef.x / max( uSkinRef.y, 1e-4 ), 1e-4 ) )"
+      : "0.0";
     sh.fragmentShader = sh.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform vec3 scalpColour;\nvarying float vHairCover;")
-      .replace("#include <map_fragment>", "#include <map_fragment>\ndiffuseColor.rgb = mix( diffuseColor.rgb, scalpColour, 0.85 * vHairCover );");
+      .replace(
+        "#include <common>",
+        "#include <common>\nuniform vec4 uPattern;\nuniform vec3 uAccent;\nuniform vec4 uBind;\nuniform vec3 uSkinRef;\nvarying vec3 vBind;\n" +
+          (head ? "uniform vec3 scalpColour;\nvarying float vHairCover;\nvarying float vMouth;\n" : "") +
+          GLSL_NOISE +
+          GLSL_PATTERN,
+      )
+      .replace(
+        "#include <map_fragment>",
+        `#include <map_fragment>\nif ( uPattern.x > 0.5 ) diffuseColor.rgb = skinPattern( diffuseColor.rgb, ${lips}, 0.0 );` +
+          (head ? "\ndiffuseColor.rgb = mix( diffuseColor.rgb, scalpColour, 0.85 * vHairCover );" : ""),
+      )
+      .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = max( roughnessFactor, 0.45 );\nif ( sp_rough >= 0.0 ) roughnessFactor = sp_rough;")
+      .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nif ( sp_height != 0.0 ) normal = h_bumpNormal( -vViewPosition, normal, sp_height, gl_FrontFacing ? 1.0 : -1.0 );")
+      .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += sp_emit;");
+    if (head) sh.uniforms.scalpColour = scalp;
   };
   mat.customProgramCacheKey = () => (head ? "metahuman-head" : "metahuman-skin");
+}
+
+/** Uniforms of the skin pattern, shared by a character's head and body (racepatterns.ts GLSL_PATTERN). */
+interface SkinPatternUniforms {
+  [name: string]: THREE.IUniform;
+  /** x pattern id, y strength, z seed, w glow */
+  uPattern: { value: THREE.Vector4 };
+  /** the pattern's colour (linear) */
+  uAccent: { value: THREE.Color };
+  /** x ground offset, y body scale (1 = 1.7 m), z/w head joint height and depth (pattern space) */
+  uBind: { value: THREE.Vector4 };
+  /** the face's colour at the neck (linear), to tell lips by their redness */
+  uSkinRef: { value: THREE.Vector3 };
 }
 
 /** Averages a per-vertex value with its mesh neighbours `times` times (welded seams count as one vertex). */

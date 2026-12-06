@@ -32,4 +32,15 @@ describe("races on a MetaHuman", () => {
     seed = 7;
     expect(randomMetaHumanRaceLook({ race: "orc" }, rnd, false)).toEqual(orc);
   });
+  it("gives each people its skin pattern", () => {
+    let seed = 11;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const drake = randomMetaHumanRaceLook({ race: "drakeborn" }, rnd);
+    expect(drake.skin.pattern?.kind).toBe("scales"); // the only pattern drakeborn have
+    expect(drake.skin.pattern?.colour).toMatch(/^#[0-9a-f]{6}$/);
+    const umbrals = Array.from({ length: 20 }, () => randomMetaHumanRaceLook({ race: "umbral" }, rnd).skin.pattern);
+    const veins = umbrals.filter((p) => p?.kind === "veins");
+    expect(veins.length).toBeGreaterThan(5);
+    expect(veins.every((p) => p!.glow > 0.5)).toBe(true); // veins shine
+  });
 });

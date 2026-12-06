@@ -99,41 +99,53 @@ vec3 skinPattern( vec3 c, float lips, float nails ) {
     float fr = ( 1.0 - smoothstep( 0.12, 0.3, v.x ) ) * step( 0.45, v.z ) * zone;
     c = mix( c, c * vec3( 0.78, 0.6, 0.48 ), fr * ps );
   } else if ( pid < 2.5 ) {
-    // Scales: Voronoi plates, finer on the face, lighter on the belly, none on lips and nails.
-    float sc = mix( 48.0, 95.0, faceZone );
-    vec3 v = h_voronoi3( b * sc + seed * 5.0 );
+    // Scales: Voronoi plates, finer on the face, lighter on the belly, none on lips and nails. Body and face
+    // plates are two layers blended by the face zone: one Voronoi of a varying frequency squeezes its cells
+    // into a visible seam where the frequency changes.
+    vec3 vb = h_voronoi3( b * 70.0 + seed * 5.0 );
+    vec3 vf = h_voronoi3( b * 130.0 + seed * 5.0 + 3.3 );
+    float fz = smoothstep( 0.25, 0.75, faceZone + ( h_noise3( b * 40.0 ) - 0.5 ) * 0.6 );
+    vec3 v = fz < 0.5 ? vb : vf;
+    float sc = fz < 0.5 ? 70.0 : 130.0;
     float aa = 1.0 - smoothstep( 0.08, 0.35, length( fwidth( b * sc ) ) );
     float edge = mix( 0.75, smoothstep( 0.0, 0.18, v.y - v.x ), aa );
     float dome = ( 1.0 - v.x ) * aa;
-    float mask = ps * ( 1.0 - lips ) * ( 1.0 - nails );
-    vec3 plate = mix( acc, c, 0.45 + 0.45 * mix( 0.5, v.z, aa ) );
+    float mask = ps * ( 1.0 - lips * 0.6 ) * ( 1.0 - nails );
+    // one hide colour (the skin drawn toward the accent) with a little variation from plate to plate
+    vec3 plate = mix( c, acc, 0.6 ) * ( 0.88 + 0.24 * mix( 0.5, v.z, aa ) );
     float belly = smoothstep( 0.0, -0.06, b.z ) * smoothstep( 0.6, 1.2, b.y ) * ( 1.0 - smoothstep( 1.35, 1.5, b.y ) ) * ( 1.0 - faceZone );
     plate = mix( plate, mix( c, acc, 0.5 ) * 1.15, belly * 0.6 );
-    c = mix( c, mix( plate * 0.55, plate, edge ), mask );
+    c = mix( c, mix( plate * 0.68, plate, edge ), mask );
     sp_height += mask * ( dome * 0.0009 + edge * 0.0004 );
     sp_rough = mix( 0.48, 0.32 + 0.2 * v.z, mask );
   } else if ( pid < 3.5 ) {
     // Bark: vertical ridged furrows warped by noise, knots, moss in the grooves.
+    // (furrows ~2.5 cm apart around the body, finer cracks between them)
     vec3 q = b * vec3( 28.0, 6.0, 28.0 ) + seed * 3.0;
     float warp = h_fbm3( q * 0.5 ) * 2.0;
-    float ridge = abs( sin( ( b.x * 70.0 + b.z * 55.0 ) + warp * 3.0 + h_noise3( q ) * 2.0 ) );
-    float groove = 1.0 - smoothstep( 0.0, 0.35, ridge );
-    float m = ps * ( 1.0 - faceZone * 0.55 ) * ( 1.0 - lips );
+    float ridge = abs( sin( b.x * 230.0 + b.z * 190.0 + warp * 6.0 + h_noise3( q ) * 3.0 ) );
+    ridge = min( ridge, 0.55 + 0.45 * abs( sin( b.x * 520.0 + b.z * 430.0 + warp * 11.0 ) ) );
+    float groove = 1.0 - smoothstep( 0.0, 0.45, ridge );
+    float m = ps * ( 1.0 - faceZone * 0.35 ) * ( 1.0 - lips );
     float knots = smoothstep( 0.75, 0.9, h_noise3( b * 12.0 + 4.0 ) );
+    c = mix( c, c * 1.12 + 0.01, m * ( 1.0 - groove ) * smoothstep( 0.6, 1.0, ridge ) * 0.5 ); // worn ridge tops
     c = mix( c, acc, m * max( groove * 0.85, knots * 0.5 ) );
     float moss = smoothstep( 0.55, 0.75, h_fbm3( b * 9.0 + 9.0 ) ) * groove;
     c = mix( c, vec3( 0.013, 0.033, 0.005 ), m * moss * 0.6 );
     sp_height += m * ( ridge * 0.0016 - knots * 0.001 );
     sp_rough = mix( 0.48, 0.82, m );
   } else if ( pid < 4.5 ) {
-    // Spots: irregular blotches.
+    // Spots: irregular blotches, and small dark dots in patches (an orc's or a toad's mottled hide).
     float sp = smoothstep( 0.55, 0.62, h_fbm3( b * 7.0 + seed * 11.0 ) );
-    c = mix( c, mix( c, acc, 0.75 ), sp * ps * ( 1.0 - lips ) );
+    vec3 vd = h_voronoi3( b * 55.0 + seed * 7.0 );
+    float dots = ( 1.0 - smoothstep( 0.14, 0.38, vd.x ) ) * step( 0.45, vd.z ) * smoothstep( 0.3, 0.55, h_noise3( b * 4.0 + seed ) );
+    c = mix( c, mix( c, acc, 0.75 ), max( sp, dots * 0.8 ) * ps * ( 1.0 - lips ) );
   } else if ( pid < 5.5 ) {
-    // Tattoos: crisp tribal bands.
+    // Tattoos: crisp tribal bands; on the face only thin lines (a broad band across the face reads as a shadow).
     float bands = abs( sin( b.y * 34.0 + h_fbm3( b * 5.0 + seed ) * 6.0 ) );
     float zone = smoothstep( 0.35, 0.6, h_noise3( b * 2.2 + seed * 2.0 ) ) * ( 1.0 - lips );
-    float ink = ( 1.0 - smoothstep( 0.15, 0.22, bands ) ) * zone;
+    float width = mix( 0.22, 0.07, faceZone );
+    float ink = ( 1.0 - smoothstep( width - 0.07 * ( 1.0 - faceZone * 0.6 ), width, bands ) ) * zone;
     c = mix( c, c * mix( vec3( 0.03, 0.04, 0.08 ), acc * 0.6, 0.3 ), ink * ps );
   } else if ( pid < 6.5 ) {
     // Veins: branching lines that glow.

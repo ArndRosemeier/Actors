@@ -6,7 +6,7 @@
  *
  * Adult-only, like the MakeHuman races: no youth here.
  */
-import { BONE_GROUPS, type BoneGroup, type FaceFeatures, MAX_HEAD_SCALE, RACES, RACE_STYLES, type RGB, type RaceId, type RaceStyle, type Weighted, type PupilShape } from "./races";
+import { BONE_GROUPS, type BoneGroup, type FaceFeatures, MAX_HEAD_SCALE, RACES, RACE_STYLES, type RGB, type RaceId, type RaceStyle, type Weighted, type PupilShape, type SkinPattern } from "./races";
 import { type RaceSettings, raceScale, sanitizeRace } from "./raceshape";
 
 /** Same shape as @actors/three MetaHumanRace (this package does not depend on three). */
@@ -179,8 +179,8 @@ export interface MetaHumanRaceLook {
   woman: boolean;
   /** MetaHuman body controls (Height in cm before the race's scale, Fat and Muscularity -2..2, Masculine/Feminine). */
   body: Record<string, number>;
-  /** Skin: a tone of the tone grid (human skins) or a tint (sRGB). */
-  skin: { tone: number; undertone: number; tint: string | null };
+  /** Skin: a tone of the tone grid (human skins) or a tint (sRGB), and the people's skin pattern (scales, bark...). */
+  skin: { tone: number; undertone: number; tint: string | null; pattern: { kind: SkinPattern; strength: number; colour: string; glow: number; seed: number } | null };
   /** Hair colour (sRGB) for scalp, brows and beard; greyed share 0..1. */
   hair: string;
   grey: number;
@@ -192,6 +192,7 @@ export interface MetaHumanRaceLook {
   browStyle: string;
 }
 
+const hexRgb = (h: string): RGB => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255) as RGB;
 const hex = (c: RGB) => "#" + c.map((x) => Math.round(clamp(x, 0, 1) * 255).toString(16).padStart(2, "0")).join("");
 
 function pick<T>(w: Weighted<T>, random: () => number): T {
@@ -238,6 +239,7 @@ export function randomMetaHumanRaceLook(r: Partial<RaceSettings>, random: () => 
     ? // palette luminance 0.83 .. 0.19 = MetaHuman's lightest .. darkest tone
       { tone: clamp(0.05 + ((0.83 - lum) / 0.64) * 0.9, 0, 1), undertone: clamp(0.2 + random() * 0.6 + (skinColour[0] - skinColour[1] - 0.15) * 2, 0, 1), tint: null }
     : { tone: 0.2, undertone: 0.5, tint: hex(skinColour.map((c) => c * Math.min(1, 0.7 / Math.max(lum, 1e-3))) as RGB) };
+  const skinTint = skin.tint ? hexRgb(skin.tint) : skinColour;
   // hair
   const hairRace = from();
   const hs = style(hairRace);
@@ -248,10 +250,19 @@ export function randomMetaHumanRaceLook(r: Partial<RaceSettings>, random: () => 
   // eyes
   const es = style(from());
   const glow = u(es.eyeGlow);
+  // skin pattern, drawn last so the looks above stay as they were; its colour a shade of the skin or the race's palette
+  const ps = style(from());
+  const kind = pick(ps.pattern, random);
+  const accent: RGB =
+    ps.accent === "darker" ? (skinTint.map((c) => c * 0.55) as RGB) : ps.accent === "lighter" ? (skinTint.map((c) => c + (1 - c) * 0.4) as RGB) : jitter(pick(ps.accent, random), 0.04, random);
+  const pattern =
+    kind === "none"
+      ? null
+      : { kind, strength: u(ps.patternStrength), colour: hex(accent), glow: kind === "veins" ? 0.6 + glow * 0.6 : kind === "crystals" ? 0.4 : 0, seed: Math.floor(random() * 1000) };
   return {
     woman: isWoman,
     body,
-    skin,
+    skin: { ...skin, pattern },
     hair,
     grey,
     beard,
