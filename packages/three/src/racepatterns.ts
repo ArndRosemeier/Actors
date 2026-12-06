@@ -144,7 +144,7 @@ vec3 skinPattern( vec3 c, float lips, float nails ) {
     // Tattoos: crisp tribal bands; on the face only thin lines (a broad band across the face reads as a shadow).
     float bands = abs( sin( b.y * 34.0 + h_fbm3( b * 5.0 + seed ) * 6.0 ) );
     float zone = smoothstep( 0.35, 0.6, h_noise3( b * 2.2 + seed * 2.0 ) ) * ( 1.0 - lips );
-    float width = mix( 0.22, 0.07, faceZone );
+    float width = mix( 0.13, 0.05, faceZone );
     float ink = ( 1.0 - smoothstep( width - 0.07 * ( 1.0 - faceZone * 0.6 ), width, bands ) ) * zone;
     c = mix( c, c * mix( vec3( 0.03, 0.04, 0.08 ), acc * 0.6, 0.3 ), ink * ps );
   } else if ( pid < 6.5 ) {

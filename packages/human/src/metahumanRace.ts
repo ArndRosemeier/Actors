@@ -60,13 +60,19 @@ const FACE_EXTRA: Partial<Record<RaceId, Record<string, number>>> = {
   dwarf: { "face.width": 0.35, cheeks: 0.35, "face.length": -0.15 },
   orc: { "chin.forward": 0.6, "face.width": 0.3, "eyes.size": -0.35, "forehead.height": -0.3, "mouth.width": 0.5, "nose.width": 0.4, "brows.ridge": 0.6 },
   // adults: no child's big eyes (the race's eyeSize is cancelled), a grown nose and jaw
-  halfling: { cheeks: 0.45, "face.width": 0.25, "eyes.size": -0.36, "nose.length": 0.3, "jaw.width": 0.25 },
+  halfling: { cheeks: 0.3, "face.width": 0.2, "face.length": 0.2, "eyes.size": -0.55, "nose.length": 0.45, "jaw.width": 0.3, "chin.length": 0.2 },
   goblin: { "face.width": -0.2, "chin.length": 0.4, "jaw.width": -0.4, "eyes.spacing": 0.3, "forehead.height": 0.4 },
   sylvan: { "face.length": 0.3, "face.width": -0.15, "eyes.tilt": 0.4 },
   drakeborn: { "mouth.width": 0.35, "nose.width": 0.2 },
   umbral: { cheeks: -0.8, "face.length": 0.3, "eyes.tilt": 0.35 },
   giantkin: { "face.width": 0.25, "chin.forward": 0.2 },
 };
+
+/**
+ * Head scale on MetaHumans where it differs from the MakeHuman races': a halfling's bigger head read as a child's on
+ * MetaHuman's adult face (with its rounder face), so it keeps the human size.
+ */
+const MH_HEAD: Partial<Record<RaceId, number>> = { halfling: 1.0 };
 
 type V3 = [number, number, number];
 /** A face region's change past real faces (@actors/three RaceRegion): x outward, y up, z forward. */
@@ -128,7 +134,8 @@ export function metaHumanRace(r: Partial<RaceSettings>, woman = false): MetaHuma
       b.girth *= girth;
     }
   }
-  const head = Math.min(MAX_HEAD_SCALE, lerp(A.headScale, B.headScale, mix));
+  const headOf = (id: RaceId) => MH_HEAD[id] ?? RACE_STYLES[id].headScale;
+  const head = Math.min(MAX_HEAD_SCALE, lerp(headOf(s.race), headOf(s.race2 ?? s.race), mix));
   if (Math.abs(head - 1) > 1e-4) {
     const b = (bones.head ??= { len: 1, girth: 1 });
     b.len *= head;
