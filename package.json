@@ -15,7 +15,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build:packages": "node scripts/release/build.mjs",
     "check:consumer": "node scripts/release/check-consumer.mjs",
-    "import:animals": "tsx tools/import-animals/src/import.ts"
+    "import:animals": "tsx tools/import-animals/src/import.ts",
+    "import:metahuman": "python tools/import-metahuman/build_pack.py"
   },
   "devDependencies": {
     "@types/node": "22.9.0",

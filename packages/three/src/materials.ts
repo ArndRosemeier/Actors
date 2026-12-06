@@ -327,6 +327,26 @@ export function createSkinMaterial(uniforms: SkinUniforms): THREE.MeshPhysicalMa
   return useDualQuaternionSkinning(mat);
 }
 
+/**
+ * Skin from baked maps (e.g. a MetaHuman pack, meshes tagged `baked`): the pack's own albedo,
+ * tangent-space normal map and roughness (G channel of `maskA`) instead of the procedural skin.
+ */
+export function createBakedSkinMaterial(map: THREE.Texture | null, normalMap: THREE.Texture | null, roughnessMap: THREE.Texture | null): THREE.MeshPhysicalMaterial {
+  const mat = new THREE.MeshPhysicalMaterial({
+    map,
+    normalMap,
+    roughnessMap,
+    roughness: 1,
+    sheen: 0.25,
+    sheenRoughness: 0.6,
+    // Linear: a faint warm tint on the sheen, not a picked colour.
+    sheenColor: new THREE.Color(0.9, 0.6, 0.55),
+    specularIntensity: 0.55,
+  });
+  mat.customProgramCacheKey = () => "actors-skin-baked";
+  return useDualQuaternionSkinning(mat);
+}
+
 /** Eyes: iris texture with adjustable iris colour (hue/saturation shift of saturated pixels), wet clear coat. */
 export interface EyeUniforms {
   uIrisHue: { value: number };

@@ -359,6 +359,17 @@ figures.play(stag, "walk", { speed: groundSpeed / (deer.speedOf("Walk") * s) });
 - Baking takes 20 to 200 ms on the main thread per kind (all of its clips at `fps`); do it when an animal first comes near, not every frame. `setDeform` sizes are not baked, and `pose` refuses a library kind (it plays its baked clips only).
 
 
+## MetaHuman bases (Epic content, experimental)
+
+A second human base built from Epic's MetaHuman presets (Lorenzo, Celeste so far): far better faces,
+skin and hair than the MakeHuman base. It is a normal actor pack with the human pack's skeleton, so
+`ActorRuntime.load` + `ThreeActor` play every human clip on it; its meshes are tagged `baked` and
+drawn from their own textures. It does not yet work with the character generator (races, sliders,
+wardrobe): it wears the MetaHuman outfit, and its morph sliders come from further MetaHuman exports
+(`extra.metahuman`). **The packs are Epic Games MetaHuman content, under Epic's MetaHuman licence,
+not Actors' licence**, so they are built locally and are not in releases or on Pages. How to build
+one: `tools/import-metahuman/README.md`; preview: `metahuman.html` in the viewer.
+
 ## Hero costumes
 
 Capes (that swing in Engine), collars, masks, belts and chest emblems with their finishes: see

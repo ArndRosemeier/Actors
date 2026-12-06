@@ -37,6 +37,7 @@ import {
   createLashMaterial,
   createHairMaterial,
   createAlphaDepthMaterial,
+  createBakedSkinMaterial,
   createSkinMaterial,
   createSkinUniforms,
   createWetMaterial,
@@ -94,6 +95,7 @@ export const defaultMaterials: MaterialFactory = (data, actor) => {
   };
   switch (def.material.kind) {
     case "skin": {
+      if (def.tags?.includes("baked")) return createBakedSkinMaterial(tex("color", true), tex("normal"), tex("maskA"));
       const u = actor.skin;
       u.uMaskA.value ??= tex("maskA");
       u.uMaskB.value ??= tex("maskB");

@@ -691,6 +691,11 @@ export function nodeMeshMaterial(data: MeshData, actor: ThreeActor): THREE.Mater
   };
   switch (def.material.kind) {
     case "skin": {
+      if (def.tags?.includes("baked")) {
+        // Baked maps (a MetaHuman pack): plain PBR from the pack's textures (see createBakedSkinMaterial).
+        const sheenColor = new THREE.Color(0.9, 0.6, 0.55); // linear: a tint on the sheen
+        return useNodeDqs(new MeshPhysicalNodeMaterial({ map: tex("color", true), normalMap: tex("normal"), roughnessMap: tex("maskA"), roughness: 1, sheen: 0.25, sheenRoughness: 0.6, sheenColor, specularIntensity: 0.55 }));
+      }
       actor.skin.uMaskA.value ??= tex("maskA");
       actor.skin.uMaskB.value ??= tex("maskB");
       actor.skin.uMaskC.value ??= tex("maskC");
