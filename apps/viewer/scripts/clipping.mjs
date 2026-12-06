@@ -25,7 +25,10 @@ await page.goto(url);
 await page.waitForFunction(() => window.__actors?.ready, null, { timeout: 180000 });
 
 // Poses: clip, normalized time. Chosen to bend hips, knees, elbows, shoulders and the spine.
-const POSES = quick
+// `POSES=idle:0,walk:0.3` picks its own (clip:normalized time).
+const POSES = process.env.POSES
+  ? process.env.POSES.split(",").map((p) => { const i = p.lastIndexOf(":"); return [p.slice(0, i), Number(p.slice(i + 1))]; })
+  : quick
   ? [["walk", 0.3], ["sit", 0.5], ["crouch", 0.5]]
   : [["walk", 0.3], ["sprint", 0.4], ["sit", 0.5], ["crouch", 0.5], ["jump", 0.4], ["pick up", 0.5], ["repair (kneeling)", 0.5], ["sword slash A", 0.5], ["dance", 0.3], ["arms folded", 0.5], ["spell raise", 0.6], ["roll", 0.4]];
 const VIEWS = [[0.9, 1.0, 3.0], [-2.6, 1.0, 1.6], [0.3, 1.1, -3.0]];

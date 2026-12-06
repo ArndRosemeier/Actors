@@ -26,6 +26,7 @@ import {
   lodLevels,
   mergeMeshes,
 } from "@actors/core";
+import { RayTargets, TriangleGrid, coveredVertices, surfaceNormals } from "./coverage";
 import {
   type ClothTintUniforms,
   type EyeUniforms,
@@ -245,6 +246,13 @@ const isRetargetClip = (c: PlayableClip): c is Clip => "def" in c;
  * Flips a material's polygon offset for a reversed depth buffer (once per material: kits may share
  * materials between meshes and actors), so a negative offset still pulls toward the camera.
  */
+/** Rings of body neighbours an inner garment's height is spread over before an outer one is lifted over it. */
+const LIFT_RINGS = 2;
+/** resolveCrossings: how far apart crossing surfaces are looked for, the gap left between them, the most a garment moves out, passes. */
+const CLEAR_REACH = 0.04;
+const CLEAR_GAP = 0.002;
+const CLEAR_MAX = 0.04;
+const CLEAR_PASSES = 3;
 /** At most this much lift for a fitted garment over the ones under it (m). */
 const MAX_LIFT = 0.04;
 /** Fitted garments under another count only this far out from the body (m): a flaring hem lifts nothing. */
@@ -826,6 +834,7 @@ export class ThreeActor {
     if (key === this.shownKey) return;
     this.shownKey = key;
     this.updateLifts();
+    this.resolveCrossings(level);
     this.updateHiddenSkin();
   }
 
@@ -993,15 +1002,33 @@ export class ThreeActor {
     const body = data.def.role === "body";
     const src0 = data.def.source;
     const binding = tuck && src0.kind === "proxy" && !data.stencil ? this.runtime.proxies.get(src0.proxy) : undefined;
+    // Vertices at one spot (a garment's seams: split, or two panels sewn together) move out by the
+    // same amount along the same normal, else inflating and lifting tear the seam open.
+    const clear = this.clearance.get(data.def.name);
+    const weld = inflate || lift || clear ? this.seamWeld(data, src.positions) : null;
+    let wd: Float32Array | null = null;
+    if (weld) {
+      wd = new Float32Array(map.length);
+      for (let i = 0; i < map.length; i++) wd[weld[i]] = Math.max(wd[weld[i]], lift ? lift[map[i]] : 0);
+    }
+    // Pushing a wrinkled garment out along its own normals folds it where they converge (a crease
+    // turns inside out): push along a smoothed normal field instead; the drawn normals keep the wrinkles.
+    let reach = inflate;
+    if (lift) for (let i = 0; i < lift.length; i++) reach = Math.max(reach, inflate + lift[i]);
+    if (clear) for (let i = 0; i < clear.length; i++) reach = Math.max(reach, inflate + clear[i]);
+    const push = reach > 0.002 ? this.smoothNormals(data, src.normals, weld, Math.min(16, Math.round(reach / 0.002))) : null;
     for (let i = 0; i < map.length; i++) {
       const s = map[i] * 3;
       const nx = src.normals[s], ny = src.normals[s + 1], nz = src.normals[s + 2];
       let d = lift ? inflate + lift[map[i]] : inflate;
+      if (weld) d = inflate + wd![weld[i]];
+      if (clear) d += clear[i];
+      const px = push ? push[i * 3] : nx, py = push ? push[i * 3 + 1] : ny, pz = push ? push[i * 3 + 2] : nz;
       const t = tuck ? tuck[i] : 0;
       if (t && !binding) d = body ? -0.003 : d * 0.15;
-      p[i * 3] = src.positions[s] + nx * d;
-      p[i * 3 + 1] = src.positions[s + 1] + ny * d;
-      p[i * 3 + 2] = src.positions[s + 2] + nz * d;
+      p[i * 3] = src.positions[s] + px * d;
+      p[i * 3 + 1] = src.positions[s + 1] + py * d;
+      p[i * 3 + 2] = src.positions[s + 2] + pz * d;
       if (t && binding) {
         // Toward the body point the proxy vertex hangs from (its weighted anchors), keeping 1 mm.
         const P = shape.positions, N = shape.normals, r = binding.refs, w = binding.weights, v = map[i] * 3;
@@ -1016,6 +1043,98 @@ export class ThreeActor {
     }
     pos.needsUpdate = true;
     nor.needsUpdate = true;
+  }
+
+  private readonly welds = new WeakMap<MeshData, Uint32Array | null>();
+  private readonly ringsOf = new WeakMap<MeshData, { start: Uint32Array; list: Uint32Array }>();
+
+  /**
+   * Per render vertex: the source normals averaged over seams (`weld`) and smoothed `iterations`
+   * times over the mesh's neighbours, normalized. Direction to push a garment out without folding it.
+   */
+  private smoothNormals(data: MeshData, normals: Float32Array, weld: Uint32Array | null, iterations: number): Float32Array {
+    const map = data.map, n = map.length;
+    const rings = this.renderRings(data, weld);
+    let cur = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const r = (weld ? weld[i] : i) * 3, s = map[i] * 3;
+      cur[r] += normals[s];
+      cur[r + 1] += normals[s + 1];
+      cur[r + 2] += normals[s + 2];
+    }
+    const { start, list } = rings;
+    for (let it = 0; it < iterations; it++) {
+      const next = new Float32Array(n * 3);
+      for (let v = 0; v < n; v++) {
+        if (start[v + 1] === start[v]) continue;
+        let x = cur[v * 3], y = cur[v * 3 + 1], z = cur[v * 3 + 2];
+        for (let k = start[v]; k < start[v + 1]; k++) {
+          const u = list[k] * 3;
+          x += cur[u];
+          y += cur[u + 1];
+          z += cur[u + 2];
+        }
+        const l = Math.hypot(x, y, z) || 1;
+        next[v * 3] = x / l;
+        next[v * 3 + 1] = y / l;
+        next[v * 3 + 2] = z / l;
+      }
+      cur = next;
+    }
+    const out = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const r = (weld ? weld[i] : i) * 3;
+      const l = Math.hypot(cur[r], cur[r + 1], cur[r + 2]) || 1;
+      out[i * 3] = cur[r] / l;
+      out[i * 3 + 1] = cur[r + 1] / l;
+      out[i * 3 + 2] = cur[r + 2] / l;
+    }
+    return out;
+  }
+
+  /** Render-vertex neighbours over the mesh's triangles (CSR), with welded seams as one vertex (the first of each group). */
+  private renderRings(data: MeshData, weld: Uint32Array | null): { start: Uint32Array; list: Uint32Array } {
+    let rings = this.ringsOf.get(data);
+    if (rings) return rings;
+    const n = data.map.length;
+    const sets: Set<number>[] = Array.from({ length: n }, () => new Set<number>());
+    const g = (i: number) => (weld ? weld[i] : i);
+    const idx = data.indices;
+    for (let t = 0; t + 2 < idx.length; t += 3) {
+      const a = g(idx[t]), b = g(idx[t + 1]), c = g(idx[t + 2]);
+      sets[a].add(b).add(c);
+      sets[b].add(a).add(c);
+      sets[c].add(a).add(b);
+    }
+    const start = new Uint32Array(n + 1);
+    for (let i = 0; i < n; i++) start[i + 1] = start[i] + sets[i].size;
+    const list = new Uint32Array(start[n]);
+    for (let i = 0; i < n; i++) list.set([...sets[i]], start[i]);
+    this.ringsOf.set(data, (rings = { start, list }));
+    return rings;
+  }
+
+  /**
+   * Per render vertex: the first render vertex at the same spot (0.1 mm: UV seams, and panels
+   * sewn together), or null if no two share one. Found once, on the first shape (seams don't open or close with the body shape).
+   */
+  private seamWeld(data: MeshData, positions: Float32Array): Uint32Array | null {
+    let weld = this.welds.get(data);
+    if (weld !== undefined) return weld;
+    const map = data.map;
+    const first = new Map<string, number>();
+    weld = new Uint32Array(map.length);
+    let shared = false;
+    for (let i = 0; i < map.length; i++) {
+      const s = map[i] * 3;
+      const key = `${Math.round(positions[s] * 1e4)},${Math.round(positions[s + 1] * 1e4)},${Math.round(positions[s + 2] * 1e4)}`;
+      const g = first.get(key);
+      if (g === undefined) first.set(key, (weld[i] = i));
+      else (weld[i] = g), (shared = true);
+    }
+    if (!shared) weld = null;
+    this.welds.set(data, weld);
+    return weld;
   }
 
   /** Shown garments cut from the body, as a key (fitted garments are lifted over them, see liftOf). */
@@ -1121,7 +1240,49 @@ export class ThreeActor {
         }
       }
     }
-    return heights;
+    // An outer garment's triangle spans several body vertices: spread each height over its
+    // neighbours, so the outer surface clears the inner one between its own vertices too.
+    return heights && this.dilate(heights, LIFT_RINGS);
+  }
+
+  private neighbours?: { start: Uint32Array; list: Uint32Array };
+
+  /** Base-vertex neighbours over the body's triangles (CSR), built once. */
+  private baseNeighbours(): { start: Uint32Array; list: Uint32Array } {
+    if (this.neighbours) return this.neighbours;
+    const n = this.runtime.manifest.vertexCount;
+    const sets: Set<number>[] = Array.from({ length: n }, () => new Set<number>());
+    for (const data of this.runtime.meshes) {
+      if (data.def.role !== "body" || data.def.source.kind !== "base" || data.stencil) continue;
+      const { map, indices } = data;
+      for (let t = 0; t + 2 < indices.length; t += 3) {
+        const a = map[indices[t]], b = map[indices[t + 1]], c = map[indices[t + 2]];
+        sets[a].add(b).add(c);
+        sets[b].add(a).add(c);
+        sets[c].add(a).add(b);
+      }
+    }
+    const start = new Uint32Array(n + 1);
+    for (let i = 0; i < n; i++) start[i + 1] = start[i] + sets[i].size;
+    const list = new Uint32Array(start[n]);
+    for (let i = 0; i < n; i++) list.set([...sets[i]], start[i]);
+    return (this.neighbours = { start, list });
+  }
+
+  /** Max-filter of per-base-vertex heights over `rings` rings of body neighbours (0 stays "none" unless a neighbour has one). */
+  private dilate(heights: Float32Array, rings: number): Float32Array {
+    const { start, list } = this.baseNeighbours();
+    let cur = heights;
+    for (let r = 0; r < rings; r++) {
+      const next = cur.slice();
+      for (let v = 0; v < cur.length; v++) {
+        const h = cur[v];
+        if (!h) continue;
+        for (let k = start[v]; k < start[v + 1]; k++) if (next[list[k]] < h) next[list[k]] = h;
+      }
+      cur = next;
+    }
+    return cur;
   }
 
   /** Where a garment is drawn among the worn ones, inner first: its layer, then its place in the outfit on that layer. */
@@ -1452,6 +1613,7 @@ export class ThreeActor {
     const covers: { layer: number; verts: Uint32Array }[] = [];
     for (const data of this.rendered)
       if (data.hidesBaseVertices && this.shown.has(data.def.name)) covers.push({ layer: this.depthOrder(data), verts: data.hidesBaseVertices });
+    const geometric = this.layerFit ? this.garmentCover(level) : new Map<string, Uint8Array>();
     for (const data of this.rendered) {
       const { def } = data;
       const mesh = this.meshes.get(def.name);
@@ -1486,9 +1648,11 @@ export class ThreeActor {
         continue;
       }
       const out = new Uint32Array(indices.length);
+      const inside = geometric.get(def.name);
       let n = 0;
       for (let t = 0; t < indices.length; t += 3) {
         if (hide.size && hide.has(base(indices[t])) && hide.has(base(indices[t + 1])) && hide.has(base(indices[t + 2]))) continue;
+        if (inside && inside[indices[t]] && inside[indices[t + 1]] && inside[indices[t + 2]]) continue;
         out[n++] = indices[t];
         out[n++] = indices[t + 1];
         out[n++] = indices[t + 2];
@@ -1501,6 +1665,256 @@ export class ThreeActor {
       for (const data of this.rendered) if (this.mergeable(data) && this.shown.has(data.def.name)) this.meshes.get(data.def.name)!.visible = false;
       this.crowdDirty = true;
     } else if (this.crowd) this.dropCrowd();
+  }
+
+  /**
+   * Whether worn layers are fitted to each other (on by default): inner garments lose what outer ones
+   * cover all round, and crossing layers are pulled in or pushed out until they clear (resolveCrossings).
+   * Off only to measure what the fit does (scripts/penetration.mjs NOFIX=1). Takes effect on the next wear.
+   */
+  layerFit = true;
+
+  /** Extra push-out per render vertex of a fitted garment (negative: pulled in), so layers clear each other (see resolveCrossings). */
+  private readonly clearance = new Map<string, Float32Array>();
+  private readonly shells = new WeakMap<MeshData, boolean>();
+
+  /**
+   * True for a garment modelled as several shells (a shoe with its lining and sole): most of its
+   * vertices see the mesh itself again within a centimetre. Such a mesh can't be pushed out piece by
+   * piece without tearing its shells apart, so resolveCrossings moves what is under it instead.
+   */
+  private isShell(data: MeshData, positions: ArrayLike<number>, indices: ArrayLike<number>): boolean {
+    let shell = this.shells.get(data);
+    if (shell !== undefined) return shell;
+    const n = data.map.length;
+    const N = surfaceNormals(positions, indices, n);
+    const grid = new TriangleGrid([{ positions, indices }]);
+    let seen = 0, hits = 0;
+    for (let i = 0; i < n; i += Math.max(1, Math.floor(n / 2000))) {
+      if (!N[i * 3] && !N[i * 3 + 1] && !N[i * 3 + 2]) continue;
+      seen++;
+      const e = 1e-4;
+      if (grid.ray(positions[i * 3] + N[i * 3] * e, positions[i * 3 + 1] + N[i * 3 + 1] * e, positions[i * 3 + 2] + N[i * 3 + 2] * e, N[i * 3], N[i * 3 + 1], N[i * 3 + 2], 0.01) >= 0) hits++;
+    }
+    shell = seen > 0 && hits / seen > 0.3;
+    this.shells.set(data, shell);
+    return shell;
+  }
+
+  /**
+   * Makes each shown fitted garment clear the ones worn under it, on the fitted surfaces themselves
+   * (the lifts in liftOf only see heights over the body's vertices, which miss creases, the sag
+   * between vertices and stacks thicker than their reach). Inner garments first. Where a vertex of a
+   * garment under this one lies outside it (a ray in from it meets this garment), that vertex is
+   * pulled in under it: it is hidden there anyway, so the outer garment, the one that is seen, keeps
+   * its shape. What the pull can't fix (it would go into the skin) moves the outer triangle out, as
+   * does a vertex of this garment that lies under an inner one. Only where both points hang from
+   * nearby skin under this garment, and the surfaces face the same way (not a sleeve beside the chest,
+   * not a hand beside a skirt). Pushes spread over two rings and are welded at seams; a few passes,
+   * as moving out can uncover the next crossing. Garments of several shells are never pushed.
+   */
+  private resolveCrossings(level: number): void {
+    const shape = this.lastShape;
+    const had = [...this.clearance.keys()];
+    this.clearance.clear();
+    if (!shape || !this.layerFit) return;
+    for (const n of had) {
+      const d = this.data.get(n);
+      if (d && this.includes(shape, d)) this.writePositions(d, shape);
+    }
+    const worn = this.rendered
+      .filter((d) => d.def.role === "garment" && d.def.source.kind === "proxy" && !!d.dominant && this.shown.has(d.def.name) && this.meshes.has(d.def.name) && this.includes(shape, d))
+      .map((d) => ({ d, order: this.depthOrder(d) }))
+      .sort((a, b) => a.order - b.order);
+    if (worn.length < 2) return;
+    const nb = this.baseNeighbours();
+    const P = shape.positions, BN = shape.normals;
+    const positionsOf = (d: MeshData) => this.meshes.get(d.def.name)!.geometry.getAttribute("position").array as Float32Array;
+    const clearOf = (d: MeshData) => {
+      let c = this.clearance.get(d.def.name);
+      if (!c) this.clearance.set(d.def.name, (c = new Float32Array(d.map.length)));
+      return c;
+    };
+    for (const { d: outer, order } of worn) {
+      const inners = worn.filter((w) => w.order < order).map((w) => w.d);
+      const binding = this.runtime.proxies.get((outer.def.source as { proxy: string }).proxy);
+      if (!inners.length || !binding) continue;
+      const idxO = lodIndices(outer, level);
+      const nO = outer.map.length;
+      const domO = outer.dominant!;
+      const movable = !outer.def.tags?.includes("solid") && !outer.def.tags?.includes("tucked") && !this.isShell(outer, positionsOf(outer), idxO);
+      // The body this garment covers: its main anchors, less one ring (its hems and openings).
+      const anchors = new Uint8Array(this.runtime.manifest.vertexCount);
+      for (let i = 0; i < binding.refs.length; i++) if (binding.weights[i] >= 0.25) anchors[binding.refs[i]] = 1;
+      const cover = anchors.slice();
+      for (let v = 0; v < anchors.length; v++)
+        if (anchors[v])
+          for (let k = nb.start[v]; k < nb.start[v + 1]; k++)
+            if (!anchors[nb.list[k]]) {
+              cover[v] = 0;
+              break;
+            }
+      // Only the inner garments that reach under this one's cover.
+      const under = inners.filter((d) => {
+        for (let i = 0; i < d.map.length; i++) if (cover[d.dominant![d.map[i]]]) return true;
+        return false;
+      });
+      if (!under.length) continue;
+      const weld = this.seamWeld(outer, this.source(shape, outer).positions);
+      const rings = this.renderRings(outer, weld);
+      // Only its triangles over its anchors can be met (a garment that is not moved keeps one grid).
+      const nearCover = (t: number) => !anchors[domO[outer.map[idxO[t * 3]]]] && !anchors[domO[outer.map[idxO[t * 3 + 1]]]] && !anchors[domO[outer.map[idxO[t * 3 + 2]]]];
+      let fixedGrid: TriangleGrid | null = null;
+      for (let pass = 0; pass < (movable ? CLEAR_PASSES : 1); pass++) {
+        const PO = positionsOf(outer);
+        const NO = surfaceNormals(PO, idxO, nO, weld);
+        const gridO = movable ? new TriangleGrid([{ positions: PO, indices: idxO, skip: nearCover }]) : (fixedGrid ??= new TriangleGrid([{ positions: PO, indices: idxO, skip: nearCover }]));
+        const need = new Float32Array(nO);
+        let pushed = false;
+        const parts = under.map((d) => {
+          const PI = positionsOf(d), idx = lodIndices(d, level);
+          const src = d.def.source as { proxy: string };
+          const pullable = !d.def.tags?.includes("solid") && !this.isShell(d, PI, idx);
+          const w = this.seamWeld(d, this.source(shape, d).positions);
+          return { d, P: PI, idx, N: surfaceNormals(PI, idx, d.map.length, w), bind: this.runtime.proxies.get(src.proxy), pullable, weld: w };
+        });
+        // Inner vertices outside this garment: pulled in under it, or else it moves out past them.
+        for (const part of parts) {
+          const { d, P: PI, idx, N, bind } = part;
+          const seen = new Uint8Array(d.map.length);
+          let pull: Float32Array | null = null;
+          for (let t = 0; t < idx.length; t++) {
+            const u = idx[t];
+            if (seen[u]) continue;
+            seen[u] = 1;
+            const au = d.dominant![d.map[u]];
+            if (!cover[au]) continue;
+            const s = gridO.ray(PI[u * 3], PI[u * 3 + 1], PI[u * 3 + 2], -N[u * 3], -N[u * 3 + 1], -N[u * 3 + 2], CLEAR_REACH);
+            if (s <= 0) continue;
+            const hit = gridO.hit;
+            const f = gridO.normal(hit);
+            if (f[0] * N[u * 3] + f[1] * N[u * 3 + 1] + f[2] * N[u * 3 + 2] < 0.5) continue;
+            let left = s + CLEAR_GAP;
+            if (part.pullable && bind) {
+              // Room to go in: down to 1 mm over the skin the vertex hangs from.
+              const v = d.map[u] * 3;
+              let room = 0;
+              for (let c = 0; c < 3; c++) {
+                let a = 0;
+                for (let k = 0; k < 3; k++) {
+                  const r = bind.refs[v + k];
+                  a += bind.weights[v + k] * (P[r * 3 + c] + BN[r * 3 + c] * 0.001);
+                }
+                room += (PI[u * 3 + c] - a) * N[u * 3 + c];
+              }
+              const take = Math.max(0, Math.min(left, room));
+              if (take > 0) {
+                pull ??= new Float32Array(d.map.length);
+                pull[u] = Math.max(pull[u], take);
+                left -= take;
+              }
+            }
+            if (left > 0.0005 && movable)
+              for (let k = 0; k < 3; k++) {
+                const v = idxO[hit * 3 + k];
+                need[v] = Math.max(need[v], left);
+                pushed = true;
+              }
+          }
+          if (pull) {
+            // Same pull at a seam's vertices, so the seam stays shut.
+            const w = part.weld;
+            if (w) {
+              for (let i = 0; i < pull.length; i++) pull[w[i]] = Math.max(pull[w[i]], pull[i]);
+              for (let i = 0; i < pull.length; i++) pull[i] = pull[w[i]];
+            }
+            const c = clearOf(d);
+            for (let i = 0; i < pull.length; i++) c[i] -= pull[i];
+            this.writePositions(d, shape);
+          }
+        }
+        // This garment's vertices under an inner one: out past it.
+        if (movable) {
+          const gridI = new TriangleGrid(parts.map(({ d, P: PI, idx }) => ({ positions: PI, indices: idx, skip: (t: number) => !cover[d.dominant![d.map[idx[t * 3]]]] })));
+          const firstTri: number[] = [];
+          let count = 0;
+          for (const { idx } of parts) firstTri.push((count += idx.length / 3));
+          const seen = new Uint8Array(nO);
+          for (let t = 0; t < idxO.length; t++) {
+            const v = idxO[t];
+            if (seen[v]) continue;
+            seen[v] = 1;
+            const av = domO[outer.map[v]];
+            if (!cover[av]) continue;
+            const s = gridI.ray(PO[v * 3], PO[v * 3 + 1], PO[v * 3 + 2], NO[v * 3], NO[v * 3 + 1], NO[v * 3 + 2], CLEAR_REACH);
+            if (s < 0) continue;
+            const f = gridI.normal(gridI.hit);
+            if (f[0] * NO[v * 3] + f[1] * NO[v * 3 + 1] + f[2] * NO[v * 3 + 2] < 0.5) continue;
+            let p = 0;
+            while (gridI.hit >= firstTri[p]) p++;
+            const { d, idx } = parts[p];
+            const local = gridI.hit - (p ? firstTri[p - 1] : 0);
+            const ai = d.dominant![d.map[idx[local * 3]]];
+            if (!cover[ai]) continue;
+            need[v] = Math.max(need[v], s + CLEAR_GAP);
+            pushed = true;
+          }
+        }
+        if (!pushed) {
+          if (!this.clearance.has(outer.def.name)) break;
+          continue;
+        }
+        // One value per welded group, then spread over two rings (half as much each ring) so no spike stands out.
+        if (weld) {
+          for (let i = 0; i < nO; i++) need[weld[i]] = Math.max(need[weld[i]], need[i]);
+          for (let i = 0; i < nO; i++) need[i] = need[weld[i]];
+        }
+        let cur = need;
+        for (let r = 0; r < 2; r++) {
+          const next = cur.slice();
+          for (let v = 0; v < nO; v++) {
+            const h = cur[v] * 0.5;
+            if (!h) continue;
+            for (let k = rings.start[v]; k < rings.start[v + 1]; k++) if (next[rings.list[k]] < h) next[rings.list[k]] = h;
+          }
+          cur = next;
+        }
+        const extra = clearOf(outer);
+        for (let i = 0; i < nO; i++) extra[i] = Math.min(CLEAR_MAX, extra[i] + cur[weld ? weld[i] : i]);
+        this.writePositions(outer, shape);
+      }
+    }
+  }
+
+  /**
+   * Fitted garments under other shown garments: per render vertex, 1 where the garments over it cover it
+   * all round (rays on the fitted surfaces, see coverage.ts). Their fully covered triangles are not drawn,
+   * so a mail shirt under a surcoat can't poke through it, whatever the garments' own hide lists say.
+   */
+  private garmentCover(level: number): Map<string, Uint8Array> {
+    const out = new Map<string, Uint8Array>();
+    const worn = this.rendered.filter(
+      (d) => d.def.role === "garment" && d.def.source.kind === "proxy" && this.shown.has(d.def.name) && this.meshes.has(d.def.name),
+    );
+    if (worn.length < 2) return out;
+    const order = new Map(worn.map((d) => [d, this.depthOrder(d)]));
+    const grids = new Map<MeshData, TriangleGrid>();
+    const gridOf = (d: MeshData) => {
+      let g = grids.get(d);
+      if (!g) grids.set(d, (g = new TriangleGrid([{ positions: this.meshes.get(d.def.name)!.geometry.getAttribute("position").array, indices: lodIndices(d, level) }])));
+      return g;
+    };
+    const shape = this.lastShape;
+    for (const data of worn) {
+      if (!data.dominant || data.def.tags?.includes("solid")) continue;
+      const over = worn.filter((d) => order.get(d)! > order.get(data)!);
+      if (!over.length) continue;
+      const positions = this.meshes.get(data.def.name)!.geometry.getAttribute("position").array;
+      const weld = shape && this.includes(shape, data) ? this.seamWeld(data, this.source(shape, data).positions) : undefined;
+      const covered = coveredVertices(positions, lodIndices(data, level), data.map.length, new RayTargets(over.map(gridOf)), weld);
+      if (covered.some((v) => v)) out.set(data.def.name, covered);
+    }
+    return out;
   }
 
   private readonly indexCache = new WeakMap<Uint32Array, THREE.BufferAttribute>();
