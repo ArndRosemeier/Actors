@@ -1,0 +1,33 @@
+# The check of every pull request and push: typecheck, unit tests, viewer build. About 1.5 minutes.
+# CI test budget: the tests finish within 2 minutes (CLAUDE.md). Slow checks (the clipping gate)
+# are in slow.yml and run only by hand; the golden test needs the packs and runs with the deploy
+# (pages.yml, main only).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Tests (2 minute budget)
+        timeout-minutes: 2
+        run: npm test
+      - run: npm run build

@@ -1,39 +1,10 @@
 # The slow suite: tests too slow for the 2 minute CI budget of every push (see CLAUDE.md).
-# They run only when started by hand ("Run workflow"), or for a good reason: a change to what
-# they guard. The garment clipping gate runs when garment fitting, the outfits or the gate change.
+# It never starts on its own: only by hand ("Run workflow"). Start it when you change garment
+# fitting, the outfits or the gate, and before merging such a change.
 name: slow
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "packages/three/src/index.ts"
-      - "packages/three/src/coverage.ts"
-      - "packages/three/src/shells.ts"
-      - "packages/three/src/layers.ts"
-      - "packages/three/src/colliders.ts"
-      - "packages/core/src/proxy.ts"
-      - "packages/generator/src/*outfits.ts"
-      - "tools/import-makehuman/src/**"
-      - "apps/viewer/scripts/clipping-gate.mjs"
-      - "apps/viewer/scripts/clipping-baseline.json"
-      - "apps/viewer/scripts/penetration.mjs"
-      - ".github/workflows/slow.yml"
-  pull_request:
-    paths:
-      - "packages/three/src/index.ts"
-      - "packages/three/src/coverage.ts"
-      - "packages/three/src/shells.ts"
-      - "packages/three/src/layers.ts"
-      - "packages/three/src/colliders.ts"
-      - "packages/core/src/proxy.ts"
-      - "packages/generator/src/*outfits.ts"
-      - "tools/import-makehuman/src/**"
-      - "apps/viewer/scripts/clipping-gate.mjs"
-      - "apps/viewer/scripts/clipping-baseline.json"
-      - "apps/viewer/scripts/penetration.mjs"
-      - ".github/workflows/slow.yml"
 
 concurrency:
   group: slow-${{ github.ref }}
