@@ -84,6 +84,14 @@ describe("MetaHuman face population", () => {
   });
 });
 
+describe("MetaHuman face population by names", () => {
+  it("finds each slider's entry by name and gives sliders the population lacks only noise", () => {
+    const pop = { names: ["b", "a"], mean: [1, -1], masculine: [0, 0], residuals: [[0, 0]] };
+    const zero = () => 0.5; // gauss(0.5, 0.5) = sqrt(2 ln 2)·cos(π) ≈ -1.18 per draw: take spread 0
+    expect(populationFace([{ name: "a" }, { name: "b" }, { name: "c" }], pop, 0, zero)).toEqual({ a: -1, b: 1, c: 0 });
+  });
+});
+
 describe("MetaHuman skin tone", () => {
   it("finds the two grid entries around a value and clamps outside the grid", () => {
     const u = [0.05, 0.2, 0.35, 0.5];

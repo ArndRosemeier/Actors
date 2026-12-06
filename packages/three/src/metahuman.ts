@@ -49,8 +49,11 @@ export interface MetaHumanFaceSlider {
   name: string;
   /** Region it belongs to (MetaHumanSet.faceGroups). */
   group: string;
-  /** "rigid": the region moves or turns as a whole; "shape": its form changes. */
-  kind: "rigid" | "shape";
+  /**
+   * "rigid": the region moves or turns as a whole; "shape": its form changes (both symmetric). "asym": a
+   * left/right difference (optional; 0 = symmetric; 1 = as lopsided as MetaHuman's presets).
+   */
+  kind: "rigid" | "shape" | "asym";
 }
 interface FaceSliderFile extends MetaHumanFaceSlider {
   offset: number;
@@ -68,6 +71,8 @@ interface FaceFile {
  * linear trend per unit of Masculine/Feminine, and the residual faces (one row per source face) to sample from.
  */
 export interface FacePopulation {
+  /** The slider of each entry (older files: the face's sliders in order). */
+  names?: string[];
   mean: number[];
   masculine: number[];
   residuals: number[][];
@@ -244,13 +249,24 @@ export class MetaHumanSet {
    * value: negative = masculine; default 0), plus a random mix of the population's faces, so regions that go
    * together (a wide jaw with a strong chin) stay together. `spread` scales that mix (1 = as varied as
    * MetaHuman's presets) and adds a little independent variation (0.2 × spread per slider). Without a
-   * population every slider is drawn on its own (normal, `spread` standard deviations). Values are clamped to ±4.
+   * population every slider is drawn on its own (normal, `spread` standard deviations). Asymmetry sliders (kind
+   * "asym") stay 0 (a symmetric face) unless `asymmetry` > 0: then they are drawn with that spread (1 = as
+   * lopsided as MetaHuman's presets). Values are clamped to ±4.
    * `random` is a [0, 1) source (default Math.random), so a seeded one gives the same face again.
    */
-  randomFace(spread = 1, random: () => number = Math.random, masculine = 0): Record<string, number> {
+  randomFace(spread = 1, random: () => number = Math.random, masculine = 0, asymmetry = 0): Record<string, number> {
     const pop = this.faceFile?.population;
-    if (!pop || pop.mean.length !== this.faceSliders.length) return randomSliders(this.faceSliders, spread * 1.1, random);
-    return populationFace(this.faceSliders, pop, spread, random, masculine);
+    const sym = this.faceSliders.filter((f) => f.kind !== "asym");
+    const face = pop && (pop.names ?? (pop.mean.length === sym.length ? sym.map((f) => f.name) : undefined))
+      ? populationFace(sym, pop, spread, random, masculine)
+      : randomSliders(sym, spread * 1.1, random);
+    for (const f of this.faceSliders) if (f.kind === "asym") face[f.name] = asymmetry ? randomSliders([f], asymmetry, random)[f.name] : 0;
+    return face;
+  }
+
+  /** True when the set has asymmetry sliders (kind "asym": left/right differences, 0 = symmetric). */
+  get hasAsymmetry(): boolean {
+    return this.faceSliders.some((f) => f.kind === "asym");
   }
 
   /**
@@ -445,19 +461,20 @@ export function populationFace(
   random: () => number,
   masculine = 0,
 ): Record<string, number> {
-  const k = sliders.length;
+  const names = pop.names ?? sliders.map((sl) => sl.name);
   const v = pop.mean.map((m, i) => m + masculine * pop.masculine[i]);
   const n = pop.residuals.length;
   const s = spread / Math.sqrt(Math.max(1, n - 1));
   for (const row of pop.residuals) {
     const a = gauss(random) * s;
-    for (let i = 0; i < k; i++) v[i] += a * row[i];
+    for (let i = 0; i < v.length; i++) v[i] += a * row[i];
   }
+  const at = new Map(names.map((name, i) => [name, v[i]]));
   const out: Record<string, number> = {};
-  sliders.forEach((sl, i) => {
-    const x = v[i] + gauss(random) * 0.2 * spread;
+  for (const sl of sliders) {
+    const x = (at.get(sl.name) ?? 0) + gauss(random) * 0.2 * spread; // a slider the population lacks: noise only
     out[sl.name] = Math.round(Math.max(-4, Math.min(4, x)) * 100) / 100;
-  });
+  }
   return out;
 }
 
