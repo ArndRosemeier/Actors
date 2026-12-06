@@ -10,7 +10,10 @@
 // MetaHumans share) through `Retargeter`, on a fitted skeleton built from the MetaHuman bones.
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { type Clip, type FittedSkeleton, type Quat, type Vec3, Retargeter, createPose, quatFromTo } from "@actors/core";
+import { type ActorRuntime, type Clip, type FittedSkeleton, type MeshData, type Quat, type Vec3, Retargeter, createPose, fitProxy, proxySkin, quatFromTo } from "@actors/core";
+import { createClothMaterial } from "./materials";
+import { MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders";
+import { garmentLayer } from "./layers";
 
 export interface MetaHumanControl {
   name: string;
@@ -40,6 +43,25 @@ interface ControlsFile {
   variants: Variant[];
 }
 
+/** One face slider: MetaHuman Creator's face model, compressed to symmetric sliders per face region. */
+export interface MetaHumanFaceSlider {
+  /** e.g. "nose.width"; values are standard deviations of MetaHuman's own faces (about -3..3, 0 = neutral). */
+  name: string;
+  /** Region it belongs to (MetaHumanSet.faceGroups). */
+  group: string;
+  /** "rigid": the region moves or turns as a whole; "shape": its form changes. */
+  kind: "rigid" | "shape";
+}
+interface FaceSliderFile extends MetaHumanFaceSlider {
+  offset: number;
+  count: number;
+  scale: number;
+}
+interface FaceFile {
+  groups: { name: string; label: string }[];
+  sliders: FaceSliderFile[];
+}
+
 export interface MetaHumanHair {
   groom: string;
   melanin: number;
@@ -47,15 +69,19 @@ export interface MetaHumanHair {
   white: number;
   roughness: number;
 }
+export type MetaHumanHairKind = "hair" | "eyebrows" | "beard" | "mustache";
+
 export interface MetaHumanLook {
   id: string;
-  hair: Partial<Record<"hair" | "eyebrows" | "beard" | "mustache", MetaHumanHair>>;
+  hair: Partial<Record<MetaHumanHairKind, MetaHumanHair>>;
   /** The character's own MetaHuman Creator body measurements (where its sliders start). */
   body: Record<string, number>;
   /** Body index buffer: triangles under the outfit come last, from index `covered` on. */
   cover?: { covered: number; coveredCount: number };
   /** Outfit parts (outfit.glb), e.g. ["Shirt", "Short"]. */
   outfit?: string[];
+  /** The character's own face slider values (where its face sliders start; absent = 0). */
+  face?: Record<string, number>;
 }
 
 /** The shared part of a MetaHuman set: control deltas and the list of characters. Load once per page. */
@@ -66,16 +92,91 @@ export class MetaHumanSet {
     readonly characters: string[],
     private readonly file: ControlsFile,
     private readonly data: ArrayBuffer,
+    private readonly faceFile?: FaceFile,
+    private readonly faceData?: ArrayBuffer,
+    /** MetaHuman Creator's groom library (hair/<groom>.glb), fitted to the Neutral head; empty if the set has none. */
+    readonly hairLibrary: { groom: string; kind: MetaHumanHairKind }[] = [],
+    /** Irises (eyes/<id>.webp) with a swatch colour each; empty if the set has none. */
+    readonly eyeLibrary: { id: string; swatch: string }[] = [],
   ) {}
 
   static async load(baseUrl: string): Promise<MetaHumanSet> {
     const base = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
-    const [file, data, index] = await Promise.all([
+    const optional = <T>(p: Promise<Response>, read: (r: Response) => Promise<T>) => p.then((r) => (r.ok ? read(r) : undefined)).catch(() => undefined);
+    const [file, data, index, faceFile, faceData, hair, eyes] = await Promise.all([
       fetch(base + "controls.json").then((r) => r.json() as Promise<ControlsFile>),
       fetch(base + "controls.bin").then((r) => r.arrayBuffer()),
       fetch(base + "index.json").then((r) => (r.ok ? (r.json() as Promise<{ characters: string[] }>) : { characters: [] })),
+      optional(fetch(base + "face.json"), (r) => r.json() as Promise<FaceFile>),
+      optional(fetch(base + "face.bin"), (r) => r.arrayBuffer()),
+      optional(fetch(base + "hair/index.json"), (r) => r.json() as Promise<{ grooms: { groom: string; kind: MetaHumanHairKind }[] }>),
+      optional(fetch(base + "eyes/index.json"), (r) => r.json() as Promise<{ eyes: { id: string; swatch: string }[] }>),
     ]);
-    return new MetaHumanSet(base, file.controls, index.characters, file, data);
+    const face = faceFile && faceData ? faceFile : undefined;
+    return new MetaHumanSet(base, file.controls, index.characters, file, data, face, face && faceData, hair?.grooms ?? [], eyes?.eyes ?? []);
+  }
+
+  private makehumanMap?: Promise<MakeHumanMap>;
+
+  /** The Actors-pack-to-MetaHuman map (makehuman.json/.bin), loaded on first use by MetaHuman.wear. */
+  makehuman(): Promise<MakeHumanMap> {
+    this.makehumanMap ??= (async () => {
+      const [j, b] = await Promise.all([
+        fetch(this.baseUrl + "makehuman.json").then((r) => {
+          if (!r.ok) throw new Error("this MetaHuman set has no makehuman.json (tools/metahuman-makehuman.py)");
+          return r.json() as Promise<{ count: number; bodyCount: number; joints: string[]; headBit: number; layout: Record<string, { offset: number }> }>;
+        }),
+        fetch(this.baseUrl + "makehuman.bin").then((r) => r.arrayBuffer()),
+      ]);
+      const n = j.count, at = (k: string) => j.layout[k].offset;
+      return {
+        count: n,
+        surface: new Uint16Array(b, at("surface"), n * 3),
+        barycentric: new Float32Array(b, at("barycentric"), n * 3),
+        offset: new Float32Array(b, at("offset"), n * 3),
+        skinJoints: new Uint16Array(b, at("joints"), n * 4),
+        skinWeights: new Float32Array(b, at("weights"), n * 4),
+        joints: j.joints,
+        headBit: j.headBit,
+        inverse: new Uint16Array(b, at("inverse"), j.bodyCount),
+      };
+    })();
+    return this.makehumanMap;
+  }
+
+  /** Face sliders (empty when the set has no face.json): MetaHuman Creator's face model, symmetric, per region. */
+  get faceSliders(): MetaHumanFaceSlider[] {
+    return (this.faceFile?.sliders ?? []).map(({ name, group, kind }) => ({ name, group, kind }));
+  }
+
+  /** Face regions of the sliders, in display order. */
+  get faceGroups(): { name: string; label: string }[] {
+    return this.faceFile?.groups ?? [];
+  }
+
+  /**
+   * A random face: every slider drawn from a normal distribution (`spread` standard deviations, clamped to
+   * ±2.5). `random` is a [0, 1) source (default Math.random) so a seeded one gives the same face again.
+   */
+  randomFace(spread = 0.8, random: () => number = Math.random): Record<string, number> {
+    return randomSliders(this.faceSliders, spread, random);
+  }
+
+  /**
+   * Face slider deltas for target values relative to a character's own (`from`), as one dense field over the
+   * neutral face's vertices (model-space metres, xyz per vertex); undefined when nothing moves.
+   */
+  faceField(target: Record<string, number>, from: Record<string, number> = {}): Float32Array | undefined {
+    if (!this.faceFile || !this.faceData) return undefined;
+    return faceDeltas(this.faceFile.sliders, this.faceData, this.file.face.count, target, from);
+  }
+
+  /** Vertices of the neutral MetaHuman body and face (all face parts). */
+  get bodyCount(): number {
+    return this.file.body.count;
+  }
+  get faceCount(): number {
+    return this.file.face.count;
   }
 
   get jointNames(): string[] {
@@ -108,6 +209,45 @@ export class MetaHumanSet {
 }
 
 /**
+ * Face slider deltas as one dense field over `count` neutral face vertices (xyz each): Σ (target − from) · slider.
+ * A slider's data at `offset`: uint16[count] vertex indices, then int16[count·3] deltas × scale. undefined = no move.
+ */
+export function faceDeltas(
+  sliders: readonly { name: string; offset: number; count: number; scale: number }[],
+  data: ArrayBuffer,
+  count: number,
+  target: Record<string, number>,
+  from: Record<string, number> = {},
+): Float32Array | undefined {
+  let out: Float32Array | undefined;
+  for (const s of sliders) {
+    const w = (target[s.name] ?? 0) - (from[s.name] ?? 0);
+    if (Math.abs(w) < 1e-4) continue;
+    out ??= new Float32Array(count * 3);
+    const idx = new Uint16Array(data, s.offset, s.count);
+    const q = new Int16Array(data, s.offset + s.count * 2, s.count * 3);
+    const k = w * s.scale;
+    for (let i = 0; i < s.count; i++) {
+      const j = idx[i] * 3;
+      out[j] += q[i * 3] * k;
+      out[j + 1] += q[i * 3 + 1] * k;
+      out[j + 2] += q[i * 3 + 2] * k;
+    }
+  }
+  return out;
+}
+
+/** Random slider values: normal with `spread` standard deviations, clamped to ±2.5, rounded to 0.01. */
+export function randomSliders(sliders: readonly { name: string }[], spread: number, random: () => number): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const s of sliders) {
+    const g = Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
+    out[s.name] = Math.round(Math.max(-2.5, Math.min(2.5, g * spread)) * 100) / 100;
+  }
+  return out;
+}
+
+/**
  * Variant weights for target control values, starting from a character's own values: moving a
  * control from `from` toward max blends in its "max" variant by the share of the template's way from
  * neutral to max (likewise toward min); controls at their own value add nothing.
@@ -132,11 +272,36 @@ export function controlWeights<V extends { control: string; end: "min" | "max" }
   return out;
 }
 
+/** A character made from parameters instead of a preset (MetaHuman.create). */
+export interface MetaHumanSpec {
+  /** Face slider values (MetaHumanSet.faceSliders), standard deviations of MetaHuman's own faces. */
+  face?: Record<string, number>;
+  /** Body control values (MetaHumanSet.controls). */
+  body?: Record<string, number>;
+  /** Grooms of the hair library per kind, with their colour. */
+  hair?: Partial<Record<MetaHumanHairKind, MetaHumanHair>>;
+  /** Library iris and an optional recolour (sRGB). */
+  eyes?: { iris?: string; colour?: string | null };
+  /** Wear MetaHuman Creator's default garment. Default true. */
+  outfit?: boolean;
+}
+
 export interface MetaHumanLoadOptions {
   /** Show the hair cards (scalp hair, brows, beard). Default true. */
   hair?: boolean;
   /** Load the character's outfit (MetaHuman Creator's default garment) and wear it. Default true. */
   outfit?: boolean;
+}
+
+interface Card {
+  kind: MetaHumanHairKind;
+  mesh: THREE.Mesh;
+  /** The glTF material (coverage atlas), kept to recolour. */
+  source: THREE.MeshStandardMaterial;
+  rest: Float32Array;
+  geo: Uint16Array;
+  model: THREE.Matrix4;
+  toLocal: THREE.Matrix3;
 }
 
 interface Deformable {
@@ -147,7 +312,30 @@ interface Deformable {
   baseFaceNormal: Float32Array; // welded normals of the unmorphed rest (local)
   geo: Uint16Array;
   toLocal: THREE.Matrix3; // model-space delta -> mesh-local delta
+  toModel: THREE.Matrix4; // mesh-local rest position -> model space
   weld: Uint32Array; // vertex -> representative vertex (same position)
+}
+
+/** Where the Actors human pack's base mesh lies on the neutral MetaHuman (makehuman.json/.bin, for wear()). */
+interface MakeHumanMap {
+  count: number;
+  /** Per base vertex 3 surface vertices: body vertex, or headBit + vertex of the neutral face. */
+  surface: Uint16Array;
+  barycentric: Float32Array;
+  offset: Float32Array;
+  /** Skin per base vertex: 4 indices into `joints` + weights. */
+  skinJoints: Uint16Array;
+  skinWeights: Float32Array;
+  joints: string[];
+  headBit: number;
+  /** Per neutral body vertex: the nearest base body vertex (to hide the skin under a garment). */
+  inverse: Uint16Array;
+}
+
+/** A garment of the Actors human pack worn by a MetaHuman (wear()). */
+interface Worn {
+  data: MeshData;
+  mesh: THREE.SkinnedMesh;
 }
 
 const Y: Vec3 = [0, 1, 0];
@@ -161,12 +349,13 @@ export class MetaHuman {
   readonly bones = new Map<string, THREE.Bone>();
   private readonly skeletons: THREE.Skeleton[] = [];
   private readonly deformables: Deformable[] = [];
-  private readonly cards: { mesh: THREE.Mesh; rest: Float32Array; geo: Uint16Array; model: THREE.Matrix4; toLocal: THREE.Matrix3 }[] = [];
+  private cards: Card[] = [];
   /** Rest pose in model space (relative to `object`), as loaded. */
   private readonly restModel = new Map<THREE.Object3D, THREE.Matrix4>();
   private readonly restLocal = new Map<THREE.Bone, { p: THREE.Vector3; q: THREE.Quaternion; s: THREE.Vector3 }>();
   private readonly jointRest = new Map<string, THREE.Vector3>();
   private shapeWeights: { variant: Variant; w: number }[] = [];
+  private faceField?: Float32Array;
   private fitted!: FittedSkeleton;
   private fittedBones: THREE.Bone[] = [];
   private retargeter?: Retargeter;
@@ -176,13 +365,30 @@ export class MetaHuman {
   private headCards = new THREE.Group();
   private bodyMesh!: THREE.SkinnedMesh;
   private readonly outfitMeshes: THREE.SkinnedMesh[] = [];
+  private outfitOn = true;
+  private bodyIndex?: Uint32Array | Uint16Array;
+  /** Leg capsules that skirt-like garments are pushed out of (model space, updated every frame). */
+  private readonly colliders = createColliderUniforms();
+  private readonly worn = new Map<string, Worn>();
+  private wearing?: { runtime: ActorRuntime; map: MakeHumanMap };
   body: Record<string, number>;
+  /** Face slider values (MetaHumanSet.faceSliders; missing = the character's own). */
+  face: Record<string, number>;
+  /** Eyes now (setEyes): library iris and recolour. */
+  eyes: { iris?: string; colour?: string | null } = {};
+  private readonly eyeMaterials: THREE.MeshStandardMaterial[] = [];
+  private eyeTexture?: THREE.Texture;
+  private readonly irisUniforms = { colour: { value: new THREE.Color() }, amount: { value: 0 } };
+  /** Hair worn now, per kind (groom and colour). Change with setHair. */
+  readonly hair: Partial<Record<MetaHumanHairKind, MetaHumanHair>>;
 
   private constructor(
     readonly set: MetaHumanSet,
     readonly look: MetaHumanLook,
   ) {
     this.body = { ...look.body };
+    this.face = { ...look.face };
+    this.hair = { ...look.hair };
     this.object.name = `MetaHuman ${look.id}`;
   }
 
@@ -201,6 +407,30 @@ export class MetaHuman {
     const mh = new MetaHuman(set, look);
     mh.assemble(body.scene, face.scene, hair?.scene, outfit?.scene);
     return mh;
+  }
+
+  /**
+   * A character from parameters: the set's Neutral character (MetaHuman Creator's blank template) with these face
+   * sliders, body controls, library hair and eyes. Needs a set built with the Neutral character and face sliders.
+   */
+  static async create(set: MetaHumanSet, spec: MetaHumanSpec = {}): Promise<MetaHuman> {
+    if (!set.characters.includes("Neutral")) throw new Error("this MetaHuman set has no Neutral character");
+    const mh = await MetaHuman.load(set, "Neutral", { hair: false, outfit: spec.outfit !== false });
+    Object.assign(mh.body, spec.body);
+    Object.assign(mh.face, spec.face);
+    mh.shapeWeights = set.weights(mh.body, mh.look.body);
+    mh.faceField = set.faceField(mh.face, mh.look.face);
+    mh.applyShape();
+    await Promise.all([
+      ...Object.entries(spec.hair ?? {}).map(([kind, h]) => mh.setHair(kind as MetaHumanHairKind, h ?? null)),
+      spec.eyes ? mh.setEyes(spec.eyes) : undefined,
+    ]);
+    return mh;
+  }
+
+  /** The parameters of this character as they are now (to save it, or to create it again). */
+  get spec(): MetaHumanSpec {
+    return { face: { ...this.face }, body: { ...this.body }, hair: structuredClone(this.hair), eyes: { ...this.eyes }, outfit: this.outfitOn };
   }
 
   // ------------------------------------------------------------------ assembly
@@ -277,15 +507,44 @@ export class MetaHuman {
 
   /** Wears the outfit, or not (then the whole body shows, in the underwear of its skin texture). */
   setOutfit(on: boolean): void {
-    const wear = on && this.hasOutfit && !!this.look.cover;
-    for (const m of this.outfitMeshes) m.visible = wear;
-    this.bodyMesh.geometry.setDrawRange(0, wear ? this.look.cover!.covered : Infinity);
+    this.outfitOn = on;
+    this.cover();
   }
 
+  /**
+   * The body's triangles to draw: MetaHuman Creator's outfit hides those under it (they go last in the index
+   * buffer); Actors garments hide the skin their base vertices hide (MeshData.hidesBaseVertices).
+   */
+  private cover(): void {
+    const g = this.bodyMesh.geometry;
+    this.bodyIndex ??= g.index!.array.slice() as Uint32Array | Uint16Array;
+    const outfit = this.outfitOn && this.hasOutfit && !!this.look.cover;
+    for (const m of this.outfitMeshes) m.visible = outfit;
+    const hidden = new Set<number>();
+    for (const { data } of this.worn.values()) for (const v of data.hidesBaseVertices ?? []) hidden.add(v);
+    let index: Uint32Array | Uint16Array = this.bodyIndex;
+    if (hidden.size && this.wearing && !outfit) {
+      const inv = this.wearing.map.inverse;
+      const geo = this.deformables.find((d) => d.mesh === this.bodyMesh)?.geo;
+      if (geo) {
+        const hid = (i: number) => hidden.has(inv[geo[i]]);
+        const keep: number[] = [];
+        for (let t = 0; t < index.length; t += 3) if (!(hid(index[t]) && hid(index[t + 1]) && hid(index[t + 2]))) keep.push(index[t], index[t + 1], index[t + 2]);
+        index = Uint32Array.from(keep);
+      }
+    }
+    if (g.index!.array !== index) {
+      g.setIndex(new THREE.BufferAttribute(index, 1));
+    }
+    g.setDrawRange(0, outfit ? this.look.cover!.covered : Infinity);
+  }
+
+  /** Card meshes of a hair glTF (this character's hair.glb or a library groom) onto the head, shaped like the rest. */
   private attachHair(hair: THREE.Object3D, inv: THREE.Matrix4): void {
     hair.updateMatrixWorld(true);
     const head = this.bones.get("head")!;
     head.add(this.headCards);
+    const added: Card[] = [];
     hair.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
@@ -293,19 +552,56 @@ export class MetaHuman {
       plainAttributes(g);
       const geoAttr = g.getAttribute("_mhgeo");
       const model = inv.clone().multiply(mesh.matrixWorld);
-      const kind = (mesh.material as THREE.Material).name.split(":")[0] as keyof MetaHumanLook["hair"];
-      mesh.material = hairMaterial(mesh.material as THREE.MeshStandardMaterial, this.look.hair[kind], kind === "hair" ? 0.3 : 0.12);
+      const source = mesh.material as THREE.MeshStandardMaterial;
+      const kind = source.name.split(":")[0] as MetaHumanHairKind;
+      mesh.material = hairMaterial(source, this.hair[kind], kind === "hair" ? 0.3 : 0.12);
       mesh.castShadow = true;
-      this.cards.push({
+      added.push({
+        kind,
         mesh,
+        source,
         rest: (g.getAttribute("position").array as Float32Array).slice(),
         geo: geoAttr ? Uint16Array.from(geoAttr.array as ArrayLike<number>) : new Uint16Array(0),
         model,
         toLocal: new THREE.Matrix3().setFromMatrix4(model).invert(),
       });
     });
-    for (const c of this.cards) this.headCards.add(c.mesh);
+    for (const c of added) this.headCards.add(c.mesh);
+    this.cards.push(...added);
+    this.shapeCards(added);
     this.placeCards();
+  }
+
+  /**
+   * Wears a groom of the set's hair library (MetaHumanSet.hairLibrary, fitted to the Neutral head) or recolours
+   * the one worn; null takes that kind off. Colour: MetaHuman's melanin model (melanin 0..1, redness 0..1, white 0..1).
+   */
+  async setHair(kind: MetaHumanHairKind, hair: MetaHumanHair | null): Promise<void> {
+    const worn = this.hair[kind];
+    if (hair && worn && worn.groom === hair.groom && this.cards.some((c) => c.kind === kind)) {
+      this.hair[kind] = { ...hair };
+      for (const c of this.cards) {
+        if (c.kind !== kind) continue;
+        (c.mesh.material as THREE.Material).dispose();
+        c.mesh.material = hairMaterial(c.source, this.hair[kind], kind === "hair" ? 0.3 : 0.12);
+      }
+      return;
+    }
+    const scene = hair ? (await new GLTFLoader().loadAsync(`${this.set.baseUrl}hair/${hair.groom}.glb`)).scene : undefined;
+    for (const c of this.cards.filter((c) => c.kind === kind)) {
+      c.mesh.removeFromParent();
+      c.mesh.geometry.dispose();
+      (c.mesh.material as THREE.Material).dispose();
+      c.source.map?.dispose();
+      c.source.dispose();
+    }
+    this.cards = this.cards.filter((c) => c.kind !== kind);
+    if (!hair || !scene) {
+      delete this.hair[kind];
+      return;
+    }
+    this.hair[kind] = { ...hair };
+    this.attachHair(scene, new THREE.Matrix4());
   }
 
   private placeCards(): void {
@@ -330,8 +626,36 @@ export class MetaHuman {
           mat.alphaToCoverage = true;
           mat.side = THREE.DoubleSide;
         }
+        if (mat.name === "eyeL" || mat.name === "eyeR") {
+          irisTint(mat, this.irisUniforms);
+          this.eyeMaterials.push(mat);
+        }
       }
     }
+  }
+
+  /**
+   * Eyes: `iris` = an iris of the set's eye library (MetaHumanSet.eyeLibrary, the presets' irises); `colour`
+   * recolours the iris (an sRGB colour such as "#3d6fa8": blue, green, grey...), keeping its pattern; null = its own.
+   */
+  async setEyes(eyes: { iris?: string; colour?: string | null }): Promise<void> {
+    if (eyes.iris) {
+      const tex = await new THREE.TextureLoader().loadAsync(`${this.set.baseUrl}eyes/${eyes.iris}.webp`);
+      tex.flipY = false; // glTF UV convention, like the face's own maps
+      tex.colorSpace = THREE.SRGBColorSpace;
+      for (const m of this.eyeMaterials) {
+        if (m.map && m.map !== this.eyeTexture) m.map.dispose();
+        m.map = tex;
+        m.needsUpdate = true;
+      }
+      this.eyeTexture?.dispose();
+      this.eyeTexture = tex;
+    }
+    if (eyes.colour !== undefined) {
+      this.irisUniforms.amount.value = eyes.colour ? 1 : 0;
+      if (eyes.colour) this.irisUniforms.colour.value.set(eyes.colour); // hex: sRGB, converted to linear
+    }
+    this.eyes = { ...this.eyes, ...eyes };
   }
 
   // ------------------------------------------------------------------ body controls
@@ -347,8 +671,17 @@ export class MetaHuman {
     this.applyShape();
   }
 
+  /** Reshapes the face: slider values in standard deviations of MetaHuman's own faces (MetaHumanSet.faceSliders). */
+  setFace(values: Record<string, number>): void {
+    Object.assign(this.face, values);
+    this.faceField = this.set.faceField(this.face, this.look.face);
+    this.applyShape();
+  }
+
+  /** The one place a character's shape is made: rest + body control deltas + face slider deltas, then joints and hair. */
   private applyShape(): void {
     const W = this.shapeWeights;
+    const F = this.faceField;
     const d = new Float64Array(3);
     const v = new THREE.Vector3();
     for (const def of this.deformables) {
@@ -358,6 +691,7 @@ export class MetaHuman {
       for (let i = 0; i < n; i++) {
         d[0] = d[1] = d[2] = 0;
         if (W.length) this.set.addDelta(def.part, W, def.geo[i], d);
+        if (F && def.part === "face") addField(F, def.geo[i], d);
         v.set(d[0], d[1], d[2]).applyMatrix3(def.toLocal);
         arr[i * 3] = def.rest[i * 3] + v.x;
         arr[i * 3 + 1] = def.rest[i * 3 + 1] + v.y;
@@ -397,14 +731,193 @@ export class MetaHuman {
     }
     for (const [b, m] of newModel) this.restModel.set(b, m);
     for (const b of this.bones.values()) this.jointRest.get(b.name)!.setFromMatrixPosition(this.restModel.get(b)!);
+    this.fitWorn();
     this.rebind();
-    // Hair cards: vertex deltas from the face, placement from the new head joint.
-    for (const c of this.cards) {
+    this.shapeCards(this.cards);
+    this.placeCards();
+    this.buildFitted();
+  }
+
+  // ------------------------------------------------------------------ Actors wardrobe
+  /** Names of the Actors pack garments worn (wear()). */
+  get garments(): string[] {
+    return [...this.worn.keys()];
+  }
+
+  /**
+   * Wears garments of the Actors human pack (`runtime`, e.g. ActorRuntime.shared(".../human/manifest.json"); names
+   * of its meshes with role "garment"), fitted to this MetaHuman's body as it is and as it changes, skinned to its
+   * skeleton. Uses the set's makehuman map (the pack's base mesh on the neutral MetaHuman). Garments already worn and
+   * not listed come off. Take MetaHuman Creator's own outfit off for them (setOutfit(false)).
+   */
+  async wear(runtime: ActorRuntime, names: string[]): Promise<void> {
+    const map = await this.set.makehuman();
+    this.wearing = { runtime, map };
+    for (const [name, w] of this.worn) {
+      if (names.includes(name)) continue;
+      w.mesh.removeFromParent();
+      w.mesh.geometry.dispose();
+      (w.mesh.material as THREE.Material).dispose();
+      this.skeletons.splice(this.skeletons.indexOf(w.mesh.skeleton), 1);
+      this.worn.delete(name);
+    }
+    const want = names.filter((n) => !this.worn.has(n));
+    await runtime.loadMeshes(want.filter((n) => !runtime.isLoaded(n) && runtime.manifest.meshes.find((m) => m.name === n)?.blob));
+    const datas = runtime.meshes.filter((m) => want.includes(m.def.name));
+    const base = this.mappedBase(map);
+    for (const data of datas) {
+      if (data.def.role !== "garment") continue;
+      const mesh = this.garmentMesh(runtime, map, data, base);
+      this.object.add(mesh);
+      this.skeletons.push(mesh.skeleton);
+      this.worn.set(data.def.name, { data, mesh });
+    }
+    this.cover();
+    this.rebind();
+  }
+
+  /** The pack's base mesh on this MetaHuman now: per base vertex its surface point (+ offset), model space. */
+  private mappedBase(map: MakeHumanMap): Float32Array {
+    // current positions of the neutral body and head, from the drawn meshes (each vertex knows its neutral vertex)
+    const bodyN = new Float32Array(this.set.bodyCount * 3), headN = new Float32Array(this.set.faceCount * 3);
+    const v = new THREE.Vector3();
+    for (const def of this.deformables) {
+      const isBody = def.mesh === this.bodyMesh;
+      const isHead = def.part === "face" && (def.mesh.material as THREE.Material).name === "head";
+      if (!isBody && !isHead) continue;
+      const out = isBody ? bodyN : headN;
+      const arr = def.mesh.geometry.getAttribute("position").array as Float32Array;
+      for (let i = 0; i < def.geo.length; i++) {
+        v.set(arr[i * 3], arr[i * 3 + 1], arr[i * 3 + 2]).applyMatrix4(def.toModel);
+        out.set([v.x, v.y, v.z], def.geo[i] * 3);
+      }
+    }
+    const P = new Float32Array(map.count * 3);
+    for (let i = 0; i < map.count; i++) {
+      for (let k = 0; k < 3; k++) {
+        const s = map.surface[i * 3 + k], w = map.barycentric[i * 3 + k];
+        const src = s >= map.headBit ? headN : bodyN, j = (s >= map.headBit ? s - map.headBit : s) * 3;
+        P[i * 3] += w * src[j];
+        P[i * 3 + 1] += w * src[j + 1];
+        P[i * 3 + 2] += w * src[j + 2];
+      }
+      P[i * 3] += map.offset[i * 3];
+      P[i * 3 + 1] += map.offset[i * 3 + 1];
+      P[i * 3 + 2] += map.offset[i * 3 + 2];
+    }
+    return P;
+  }
+
+  /** Per render vertex of a garment: its source vertex positions (proxy fitted on `base`, or base vertices). */
+  private garmentPositions(runtime: ActorRuntime, data: MeshData, base: Float32Array): Float32Array {
+    const src = data.def.source;
+    const from = src.kind === "proxy" ? fitProxy(runtime.proxies.get(src.proxy)!, base) : base;
+    const out = new Float32Array(data.map.length * 3);
+    for (let i = 0; i < data.map.length; i++) out.set(from.subarray(data.map[i] * 3, data.map[i] * 3 + 3), i * 3);
+    return out;
+  }
+
+  private garmentMesh(runtime: ActorRuntime, map: MakeHumanMap, data: MeshData, base: Float32Array): THREE.SkinnedMesh {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(this.garmentPositions(runtime, data, base), 3));
+    g.setAttribute("uv", new THREE.BufferAttribute(data.uv, 2));
+    g.setIndex(new THREE.BufferAttribute(data.indices, 1));
+    // skin: the MetaHuman weights of the base vertices each vertex hangs from (with the pack's leg blending for skirts)
+    const src = data.def.source;
+    const skin = src.kind === "proxy" ? proxySkin(runtime.proxies.get(src.proxy)!, map.skinJoints, map.skinWeights, map.joints) : { joints: map.skinJoints, weights: map.skinWeights };
+    const used = new Map<number, number>(); // map joint -> skeleton slot
+    const joints = new Uint16Array(data.map.length * 4), weights = new Float32Array(data.map.length * 4);
+    for (let i = 0; i < data.map.length; i++) {
+      const v = data.map[i];
+      for (let k = 0; k < 4; k++) {
+        const w = skin.weights[v * 4 + k];
+        if (!(w > 0)) continue;
+        const j = skin.joints[v * 4 + k];
+        if (!used.has(j)) used.set(j, used.size);
+        joints[i * 4 + k] = used.get(j)!;
+        weights[i * 4 + k] = w;
+      }
+    }
+    g.setAttribute("skinIndex", new THREE.BufferAttribute(joints, 4));
+    g.setAttribute("skinWeight", new THREE.BufferAttribute(weights, 4));
+    g.computeVertexNormals();
+    const bones = [...used.keys()].map((j) => this.bones.get(map.joints[j]) ?? this.bones.get("pelvis")!);
+    const mesh = new THREE.SkinnedMesh(g, this.garmentMaterial(runtime, data));
+    mesh.name = `garment:${data.def.name}`;
+    mesh.bind(new THREE.Skeleton(bones), new THREE.Matrix4());
+    mesh.frustumCulled = false;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  private garmentMaterial(runtime: ActorRuntime, data: MeshData): THREE.Material {
+    const def = data.def;
+    const tex = (key: "color" | "normal", srgb: boolean) => {
+      const file = def.textures?.[key];
+      if (!file) return null;
+      const t = new THREE.TextureLoader().load(runtime.url + file);
+      t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      t.anisotropy = 4;
+      return t;
+    };
+    const color = new THREE.Color(...(def.material.color ?? [0.8, 0.8, 0.8])); // pack colours of plain garments are linear
+    const fabric = def.tags?.find((t) => t.startsWith("fabric:"))?.slice(7) ?? "smooth";
+    const mean = def.textures?.color ? new THREE.Color().setRGB(...(def.material.color ?? [0.5, 0.5, 0.5]), THREE.SRGBColorSpace) : color;
+    const meanLum = 0.2126 * mean.r + 0.7152 * mean.g + 0.0722 * mean.b;
+    const mat = createClothMaterial(color, def.material.roughness ?? 0.7, fabric, garmentLayer(def), tex("color", true), tex("normal", false), meanLum);
+    // Skirt-skinned garments hang between the legs; leg capsules keep the legs from piercing them.
+    const blended = def.source.kind === "proxy" && runtime.manifest.proxies.find((p) => p.name === (def.source as { proxy: string }).proxy)?.legBlend;
+    return blended ? useColliders(mat, this.colliders) : mat;
+  }
+
+  /** Leg capsules (thigh, calf) in model space; radius from the body's Thigh and Calf measurements. */
+  private updateColliders(): void {
+    if (!this.worn.size) return;
+    this.object.updateMatrixWorld(true);
+    const inv = this.object.matrixWorld.clone().invert();
+    const pos = (name: string, out: THREE.Vector3) => {
+      const b = this.bones.get(name);
+      return b ? out.setFromMatrixPosition(b.matrixWorld).applyMatrix4(inv) : null;
+    };
+    pos("pelvis", this.colliders.uCenter.value);
+    const a = new THREE.Vector3(), b = new THREE.Vector3();
+    const legs: [string, string, string][] = [["thigh_l", "calf_l", "Thigh"], ["calf_l", "foot_l", "Calf"], ["thigh_r", "calf_r", "Thigh"], ["calf_r", "foot_r", "Calf"]];
+    legs.slice(0, MAX_COLLIDERS).forEach(([bone, child, girth], i) => {
+      const cap = this.colliders.uCapA.value[i];
+      if (!pos(bone, a) || !pos(child, b)) return void (cap.w = 0);
+      if (bone.startsWith("thigh")) a.lerp(b, 0.3); // below the hip joint: the waist and hips keep their shape
+      cap.set(a.x, a.y, a.z, ((this.body[girth] ?? 50) / 100 / (2 * Math.PI)) * 0.95);
+      this.colliders.uCapB.value[i].copy(b);
+    });
+  }
+
+  /** Refits the worn garments to the body as it is now (after a shape change). */
+  private fitWorn(): void {
+    if (!this.wearing || !this.worn.size) return;
+    const base = this.mappedBase(this.wearing.map);
+    for (const { data, mesh } of this.worn.values()) {
+      const attr = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+      (attr.array as Float32Array).set(this.garmentPositions(this.wearing.runtime, data, base));
+      attr.needsUpdate = true;
+      mesh.geometry.computeVertexNormals();
+      mesh.geometry.computeBoundingSphere();
+    }
+  }
+
+  /** Hair cards follow the face: each card vertex moves with its neutral face vertex (_mhgeo). */
+  private shapeCards(cards: Card[]): void {
+    const W = this.shapeWeights;
+    const F = this.faceField;
+    const d = new Float64Array(3);
+    const v = new THREE.Vector3();
+    for (const c of cards) {
       const pos = c.mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
       const arr = pos.array as Float32Array;
       for (let i = 0; i < c.geo.length; i++) {
         d[0] = d[1] = d[2] = 0;
         if (W.length) this.set.addDelta("face", W, c.geo[i], d);
+        if (F) addField(F, c.geo[i], d);
         v.set(d[0], d[1], d[2]).applyMatrix3(c.toLocal);
         arr[i * 3] = c.rest[i * 3] + v.x;
         arr[i * 3 + 1] = c.rest[i * 3 + 1] + v.y;
@@ -413,8 +926,6 @@ export class MetaHuman {
       pos.needsUpdate = true;
       c.mesh.geometry.computeBoundingSphere();
     }
-    this.placeCards();
-    this.buildFitted();
   }
 
   /** Model-space matrix of a bone's non-bone parent (static: the glTF nodes above the root joint). */
@@ -551,6 +1062,7 @@ export class MetaHuman {
     const bone = this.fittedBones[ri];
     const parentM = pi >= 0 ? this.poseModel(pi, modelQ) : this.parentModel(bone);
     bone.position.copy(new THREE.Vector3(...model).applyMatrix4(parentM.clone().invert()));
+    this.updateColliders();
   }
 
   /** Model matrix of fitted bone i in the current pose (rotation from modelQ, position from the chain). */
@@ -587,6 +1099,12 @@ const TAIL_CHILD: Record<string, string> = {
   ])),
 };
 
+function addField(F: Float32Array, index: number, out: Float64Array): void {
+  out[0] += F[index * 3];
+  out[1] += F[index * 3 + 1];
+  out[2] += F[index * 3 + 2];
+}
+
 /** Interleaved attributes -> plain ones (the shape code writes positions and normals in place). */
 function plainAttributes(g: THREE.BufferGeometry): void {
   for (const [name, a] of Object.entries(g.attributes)) {
@@ -618,6 +1136,7 @@ function deformablesOf(m: THREE.SkinnedMesh, part: "body" | "face", inv: THREE.M
     baseFaceNormal: new Float32Array(pos.length),
     geo: Uint16Array.from(geoAttr.array as ArrayLike<number>),
     toLocal,
+    toModel: L,
     weld: weldMap(pos),
   };
   def.baseFaceNormal = weldedNormals(g.index!.array, pos, def.weld);
@@ -722,6 +1241,28 @@ function hairMaterial(src: THREE.MeshStandardMaterial, hair: MetaHumanHair | und
     mat.customProgramCacheKey = () => "metahuman-hair";
   }
   return mat;
+}
+
+/**
+ * Iris recolour on the eye material: inside the iris (the eye texture centres it at UV 0.5, radius ~0.205, as the
+ * build's eyeMap makes it) the colour becomes the tint times the iris' own brightness pattern.
+ */
+function irisTint(mat: THREE.MeshStandardMaterial, uniforms: { colour: { value: THREE.Color }; amount: { value: number } }): void {
+  mat.onBeforeCompile = (s) => {
+    s.uniforms.irisColour = uniforms.colour;
+    s.uniforms.irisAmount = uniforms.amount;
+    s.fragmentShader = s.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform vec3 irisColour;\nuniform float irisAmount;")
+      .replace(
+        "#include <map_fragment>",
+        `#include <map_fragment>
+         float irisR = distance( vMapUv, vec2( 0.5 ) );
+         float irisIn = irisAmount * ( 1.0 - smoothstep( 0.19, 0.215, irisR ) ) * smoothstep( 0.05, 0.08, irisR );
+         float irisL = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+         diffuseColor.rgb = mix( diffuseColor.rgb, irisColour * clamp( irisL * 9.0, 0.0, 1.6 ), irisIn );`,
+      );
+  };
+  mat.customProgramCacheKey = () => "metahuman-iris";
 }
 
 // ------------------------------------------------------------------ small quaternion helpers

@@ -4,7 +4,7 @@
 // with ?base=<url of a served PrivateAssets metahuman/ folder> (e.g. `npx http-server <PrivateAssets>/metahuman --cors -p 8090`).
 import { ActorRuntime } from "@actors/core";
 import { CharacterStage } from "@actors/generator";
-import { MetaHuman, MetaHumanSet } from "@actors/three";
+import { MetaHuman, MetaHumanSet, type MetaHumanHair, type MetaHumanHairKind, type MetaHumanSpec } from "@actors/three";
 
 const params = new URLSearchParams(location.search);
 const base = params.get("base");
@@ -27,7 +27,12 @@ async function start(baseUrl: string): Promise<void> {
   const stage = new CharacterStage(view);
   const [set, runtime] = await Promise.all([MetaHumanSet.load(baseUrl), ActorRuntime.shared(PACK).catch(() => undefined)]);
   const clips = (runtime?.clipDefs ?? []).map((c) => c.name);
-  let id = params.get("character") && set.characters.includes(params.get("character")!) ? params.get("character")! : set.characters[0];
+  // "Create": a character from parameters (MetaHuman Creator's face model, body controls, hair library, eyes)
+  const CREATE = "(create)";
+  const canCreate = set.characters.includes("Neutral") && set.faceSliders.length > 0;
+  const choices = [...(canCreate ? [CREATE] : []), ...set.characters.filter((c) => c !== "Neutral")];
+  let id = params.get("character") && choices.includes(params.get("character")!) ? params.get("character")! : choices[0];
+  let spec: MetaHumanSpec = randomSpec(set);
   let clipName = params.get("clip") ?? (clips.includes("idle") ? "idle" : clips[0]);
   let current: MetaHuman | undefined;
   let remove: (() => void) | undefined;
@@ -37,7 +42,7 @@ async function start(baseUrl: string): Promise<void> {
   async function show(): Promise<void> {
     const t = ++ticket;
     status("loading " + id + "...");
-    const mh = await MetaHuman.load(set, id);
+    const mh = id === CREATE ? await MetaHuman.create(set, { ...spec, outfit }) : await MetaHuman.load(set, id);
     if (t !== ticket) return mh.dispose();
     remove?.();
     current?.dispose();
@@ -48,7 +53,7 @@ async function start(baseUrl: string): Promise<void> {
     stage.view([1.3, 1.35, 3.6], [0, 0.92, 0]);
     render();
     status("");
-    (window as unknown as { metahuman: unknown }).metahuman = { mh, set, stage };
+    (window as unknown as { metahuman: unknown }).metahuman = { mh, set, stage, runtime };
   }
 
   async function play(): Promise<void> {
@@ -68,10 +73,14 @@ async function start(baseUrl: string): Promise<void> {
       <p class="note">MetaHuman Creator presets (Epic MetaHuman content, private PrivateAssets repo). Body controls as in MetaHuman Creator: each slider also brings the proportions that statistically come with it.</p>
       <p class="note" data-status></p>
       <h2>Character</h2>
-      <select data-character>${set.characters.map((c) => `<option ${c === id ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+      <select data-character>${choices.map((c) => `<option ${c === id ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+      ${id === CREATE ? `<button data-random style="margin-top:6px">Random character</button>` : ""}
       <h2>Motion</h2>
       <select data-clip><option value="">(rest pose)</option>${clips.map((c) => `<option ${c === clipName ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+      ${wardrobeSection(mh)}
       ${mh?.hasOutfit ? `<label class="mh-check"><input type="checkbox" data-outfit ${outfit ? "checked" : ""}> Outfit (MetaHuman Creator's default garment)</label>` : ""}
+      ${faceSection(mh)}
+      ${id === CREATE ? lookSection(mh) : ""}
       <h2>Body <button data-reset style="float:right;font-size:11px;padding:1px 7px">reset</button></h2>
       ${(mh?.controls ?? [])
         .map((c) => {
@@ -103,6 +112,59 @@ async function start(baseUrl: string): Promise<void> {
       render();
     };
     let pending = 0;
+    panel.querySelector<HTMLButtonElement>("[data-random]")?.addEventListener("click", () => {
+      spec = randomSpec(set);
+      void show();
+    });
+    panel.querySelectorAll<HTMLSelectElement>("[data-groom]").forEach((sel) => {
+      sel.onchange = () => {
+        const kind = sel.dataset.groom as MetaHumanHairKind;
+        void mh?.setHair(kind, sel.value ? { ...hairColour(mh), groom: sel.value } : null);
+      };
+    });
+    panel.querySelectorAll<HTMLInputElement>("[data-hair-colour]").forEach((input) => {
+      input.oninput = () => {
+        if (!mh) return;
+        const c = { ...hairColour(mh), [input.dataset.hairColour!]: Number(input.value) };
+        for (const [kind, h] of Object.entries(mh.hair)) if (h) void mh.setHair(kind as MetaHumanHairKind, { ...h, ...c });
+      };
+    });
+    const wardrobe = panel.querySelector<HTMLSelectElement>("[data-wardrobe]");
+    if (wardrobe && runtime)
+      wardrobe.onchange = () => {
+        const names = [...wardrobe.selectedOptions].map((o) => o.value);
+        if (names.length && outfit) {
+          outfit = false;
+          mh?.setOutfit(false);
+          const box = panel.querySelector<HTMLInputElement>("[data-outfit]");
+          if (box) box.checked = false;
+        }
+        status("dressing...");
+        void mh?.wear(runtime, names).then(() => status(""));
+      };
+    const iris = panel.querySelector<HTMLSelectElement>("[data-iris]");
+    if (iris) iris.onchange = () => void mh?.setEyes({ iris: iris.value });
+    const irisColour = panel.querySelector<HTMLInputElement>("[data-iris-colour]");
+    const irisOn = panel.querySelector<HTMLInputElement>("[data-iris-on]");
+    if (irisColour && irisOn) irisColour.oninput = irisOn.onchange = () => void mh?.setEyes({ colour: irisOn.checked ? irisColour.value : null });
+    panel.querySelector<HTMLButtonElement>("[data-face-random]")?.addEventListener("click", () => {
+      if (!mh) return;
+      mh.setFace(set.randomFace());
+      render();
+    });
+    panel.querySelector<HTMLButtonElement>("[data-face-reset]")?.addEventListener("click", () => {
+      if (!mh) return;
+      mh.setFace(Object.fromEntries(set.faceSliders.map((f) => [f.name, mh.look.face?.[f.name] ?? 0])));
+      render();
+    });
+    panel.querySelectorAll<HTMLInputElement>("[data-face]").forEach((input) => {
+      input.oninput = () => {
+        const v = Number(input.value);
+        (input.nextElementSibling as HTMLElement).textContent = v.toFixed(2);
+        cancelAnimationFrame(pending);
+        pending = requestAnimationFrame(() => mh?.setFace({ [input.dataset.face!]: v }));
+      };
+    });
     panel.querySelectorAll<HTMLInputElement>("[data-control]").forEach((input) => {
       input.oninput = () => {
         const out = input.nextElementSibling as HTMLElement;
@@ -114,6 +176,92 @@ async function start(baseUrl: string): Promise<void> {
     });
   }
 
+  /** The Actors human pack's garments, fitted onto the MetaHuman (ctrl-click for several). */
+  function wardrobeSection(mh: MetaHuman | undefined): string {
+    if (!mh || !runtime) return "";
+    const garments = runtime.manifest.meshes.filter((m) => m.role === "garment").map((m) => m.name).sort();
+    const worn = new Set(mh.garments);
+    return `<h2>Actors wardrobe</h2><select multiple size="7" data-wardrobe style="width:100%">${garments
+      .map((g) => `<option ${worn.has(g) ? "selected" : ""}>${esc(g)}</option>`)
+      .join("")}</select>`;
+  }
+
+  /** Create mode: hair from the library (per kind) with one colour, eyes from the iris library with a recolour. */
+  function lookSection(mh: MetaHuman | undefined): string {
+    if (!mh) return "";
+    const c = hairColour(mh);
+    const kinds: [MetaHumanHairKind, string][] = [["hair", "Hair"], ["eyebrows", "Eyebrows"], ["beard", "Beard"], ["mustache", "Moustache"]];
+    const grooms = kinds
+      .map(([kind, label]) => {
+        const lib = set.hairLibrary.filter((g) => g.kind === kind);
+        const now = mh.hair[kind]?.groom ?? "";
+        return `<label><span>${label}</span><select data-groom="${kind}"><option value="">(none)</option>${lib
+          .map((g) => `<option ${g.groom === now ? "selected" : ""} value="${esc(g.groom)}">${esc(g.groom.replace(/^(Hair|Eyebrows|Beard|Mustache)_/, ""))}</option>`)
+          .join("")}</select><span></span></label>`;
+      })
+      .join("");
+    const colour = (["melanin", "redness", "white"] as const)
+      .map((k) => `<label><span>${k}</span><input type="range" min="0" max="1" step="0.01" value="${c[k]}" data-hair-colour="${k}"><span></span></label>`)
+      .join("");
+    const eyes = set.eyeLibrary.length
+      ? `<h2>Eyes</h2><label><span>Iris</span><select data-iris>${set.eyeLibrary
+          .map((e) => `<option ${e.id === mh.eyes.iris ? "selected" : ""} value="${esc(e.id)}" style="background:${e.swatch}">${esc(e.id)}</option>`)
+          .join("")}</select><span></span></label>
+         <label class="mh-check"><input type="checkbox" data-iris-on ${mh.eyes.colour ? "checked" : ""}> Recolour <input type="color" data-iris-colour value="${mh.eyes.colour ?? "#4a77a8"}"></label>`
+      : "";
+    return `<h2>Hair</h2>${grooms}${colour}${eyes}`;
+  }
+
+  /** Face sliders by region (folded), symmetric; values in standard deviations of MetaHuman's own faces. */
+  function faceSection(mh: MetaHuman | undefined): string {
+    if (!mh || !set.faceSliders.length) return "";
+    const open = new Set([...panel.querySelectorAll<HTMLDetailsElement>("details[data-group][open]")].map((d) => d.dataset.group));
+    const groups = set.faceGroups
+      .map((g) => {
+        const sliders = set.faceSliders.filter((f) => f.group === g.name);
+        if (!sliders.length) return "";
+        return `<details data-group="${esc(g.name)}" ${open.has(g.name) ? "open" : ""}><summary>${esc(g.label)}</summary>${sliders
+          .map((f) => {
+            const v = mh.face[f.name] ?? 0;
+            const label = f.name.slice(f.name.indexOf(".") + 1);
+            return `<label title="${esc(f.name)} (${f.kind})"><span>${esc(label)}</span><input type="range" min="-3" max="3" step="0.05" value="${v}" data-face="${esc(f.name)}"><span>${v.toFixed(2)}</span></label>`;
+          })
+          .join("")}</details>`;
+      })
+      .join("");
+    return `<h2>Face <span style="float:right"><button data-face-random style="font-size:11px;padding:1px 7px">random</button> <button data-face-reset style="font-size:11px;padding:1px 7px">reset</button></span></h2>${groups}`;
+  }
+
   render();
   await show();
+}
+
+function hairColour(mh: MetaHuman): Pick<MetaHumanHair, "melanin" | "redness" | "white" | "roughness"> {
+  const h = mh.hair.hair ?? mh.hair.eyebrows ?? { melanin: 0.6, redness: 0.25, white: 0, roughness: 0.4 };
+  return { melanin: h.melanin, redness: h.redness, white: h.white, roughness: h.roughness };
+}
+
+/** A random character: face, a few body proportions, hair from the library and its colour, eyes. */
+function randomSpec(set: MetaHumanSet): MetaHumanSpec {
+  const r = Math.random;
+  const pick = <T>(a: T[]): T | undefined => a[Math.floor(r() * a.length)];
+  const masc = r() * 3 - 1.5; // Masculine/Feminine: negative = masculine
+  const body: Record<string, number> = { "Masculine/Feminine": masc, Height: 160 + r() * 28 - masc * 6, Fat: r() * 2.4 - 1, Muscularity: r() * 2 - 1 };
+  const melanin = Math.min(0.97, 0.15 + r() * 0.85);
+  const colour = { melanin, redness: r() * r() * 0.8, white: r() < 0.2 ? r() * 0.8 : 0, roughness: 0.4 };
+  const groom = (kind: MetaHumanHairKind) => pick(set.hairLibrary.filter((g) => g.kind === kind))?.groom;
+  const hair: MetaHumanSpec["hair"] = {};
+  const scalp = r() < 0.92 ? groom("hair") : undefined;
+  if (scalp) hair.hair = { groom: scalp, ...colour };
+  const brows = groom("eyebrows");
+  if (brows) hair.eyebrows = { groom: brows, ...colour };
+  if (masc < -0.3 && r() < 0.5) {
+    const b = groom("beard");
+    if (b) hair.beard = { groom: b, ...colour };
+  } else if (masc < -0.3 && r() < 0.3) {
+    const m = groom("mustache");
+    if (m) hair.mustache = { groom: m, ...colour };
+  }
+  const recolour = r() < 0.4 ? pick(["#4a77a8", "#6c8a4e", "#7b8b93", "#8a6d3b", "#3f6f86"]) : null;
+  return { face: set.randomFace(), body, hair, eyes: { iris: pick(set.eyeLibrary)?.id, colour: recolour ?? null } };
 }
