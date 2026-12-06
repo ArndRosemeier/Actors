@@ -9,13 +9,13 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@actors/core": "0.44.12",
-    "@actors/human": "0.44.12",
-    "@actors/three": "0.44.12",
+    "@actors/core": "0.45.0",
+    "@actors/human": "0.45.0",
+    "@actors/three": "0.45.0",
     "three": "0.186.1",
-    "@actors/generator": "0.44.12",
-    "@actors/animal": "0.44.12",
-    "@actors/drone": "0.44.12"
+    "@actors/generator": "0.45.0",
+    "@actors/animal": "0.45.0",
+    "@actors/drone": "0.45.0"
   },
   "devDependencies": {
     "@types/three": "0.186.0",
