@@ -1789,7 +1789,7 @@ export class MetaHuman {
       // Fingers and toes are left out of retargeting (renamed, so no clip track reaches them): the Actors clips'
       // finger curls are made for MakeHuman hands and clench MetaHuman's into claws, and toe tracks splay the
       // toes. They keep the MetaHuman bind pose: open, relaxed hands and straight toes.
-      names: bones.map((b) => (OWN_POSE.test(b.name) ? `own:${b.name}` : b.name)),
+      names: bones.map((b) => (OWN_POSE.test(b.name) && !(this.clipFingers && FINGER.test(b.name)) ? `own:${b.name}` : b.name)),
       parents,
       heads,
       tails,
@@ -1802,6 +1802,24 @@ export class MetaHuman {
     if (this.clip) this.retargeter = new Retargeter(this.fitted, this.clip, RETARGET);
   }
   private fittedWorld: Quat[] = [];
+
+  private clipFingers = false;
+
+  /**
+   * Whether clips move the fingers (default off: the hands keep MetaHuman's relaxed bind pose, because the human
+   * pack's clips curl MetaHuman fingers into claws). Turn it on for clips captured with real hands, such as
+   * Mixamo's, so a hand closes around a sword grip or a bow. Toes always keep the bind pose.
+   */
+  setClipFingers(on: boolean): void {
+    if (on === this.clipFingers) return;
+    this.clipFingers = on;
+    if (!on)
+      for (const b of this.bones.values()) {
+        const r = this.restLocal.get(b);
+        if (r && FINGER.test(b.name)) b.quaternion.copy(r.q);
+      }
+    this.buildFitted();
+  }
 
   /** Plays a retargetable Actors clip (`ActorRuntime.loadClip`). */
   play(clip: Clip): void {
@@ -1889,6 +1907,9 @@ const RETARGET: RetargetOptions = { inPlace: "drift", align: (b) => LIMB_BONES.t
 
 /** MetaHuman finger and toe bones: not driven by Actors clips. */
 const OWN_POSE = /^(thumb|index|middle|ring|pinky)_(metacarpal|0[1-3])_[lr]$|^(bigtoe|indextoe|middletoe|ringtoe|littletoe)_0[1-3]_[lr]$|^ball_[lr]$/;
+
+/** MetaHuman finger bones (the part of OWN_POSE that `setClipFingers` hands to the clips). */
+const FINGER = /^(thumb|index|middle|ring|pinky)_(metacarpal|0[1-3])_[lr]$/;
 
 /** Preferred child that a bone points at (the retargeter aligns limb bones by this direction). */
 const TAIL_CHILD: Record<string, string> = {

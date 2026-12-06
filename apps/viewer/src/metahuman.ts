@@ -3,7 +3,7 @@
 // content from the PrivateAssets repo (metahuman/), never in this repo's git history. The Pages build unpacks them
 // into metahuman/ next to this page (apps/viewer/metahuman-data.txt); locally, open this page with
 // ?base=<url of a served PrivateAssets metahuman/ folder> (e.g. `npx http-server <PrivateAssets>/metahuman --cors -p 8090`).
-import { ActorRuntime } from "@actors/core";
+import { ActorRuntime, ClipLibraryClips } from "@actors/core";
 import { CharacterStage } from "@actors/generator";
 import { MetaHuman, MetaHumanSet, type MetaHumanHair, type MetaHumanHairKind, type MetaHumanSpec } from "@actors/three";
 
@@ -50,10 +50,17 @@ void (async () => {
 
 async function start(baseUrl: string): Promise<void> {
   const stage = new CharacterStage(view);
-  const [set, runtime] = await Promise.all([MetaHumanSet.load(baseUrl), ActorRuntime.shared(PACK).catch(() => undefined)]);
+  // ?clips=<url of a clip library index> adds its clips (a private library, e.g. PrivateAssets' Mixamo clips) to the menu.
+  const clipsUrl = params.get("clips");
+  const [set, runtime, library] = await Promise.all([
+    MetaHumanSet.load(baseUrl),
+    ActorRuntime.shared(PACK).catch(() => undefined),
+    clipsUrl ? ClipLibraryClips.load(clipsUrl).catch((e) => (console.error(e), undefined)) : undefined,
+  ]);
   // body sliders span where people are (the characters' range, padded), not the controls' far extremes
   const ranges = await set.bodyRanges();
-  const clips = (runtime?.clipDefs ?? []).map((c) => c.name);
+  const libraryNames = new Set((library?.defs ?? []).map((c) => c.name));
+  const clips = [...(library?.defs ?? []).map((c) => c.name), ...(runtime?.clipDefs ?? []).map((c) => c.name).filter((n) => !libraryNames.has(n))];
   // "Create": a character from parameters (MetaHuman Creator's face model, body controls, hair library, eyes)
   const CREATE = "(create)";
   const canCreate = set.characters.includes("Neutral") && set.faceSliders.length > 0;
@@ -84,13 +91,15 @@ async function start(baseUrl: string): Promise<void> {
     stage.view([1.3, 1.35, 3.6], [0, 0.92, 0]);
     render();
     status("");
-    (window as unknown as { metahuman: unknown }).metahuman = { mh, set, stage, runtime };
+    (window as unknown as { metahuman: unknown }).metahuman = { mh, set, stage, runtime, library };
   }
 
   async function play(): Promise<void> {
     if (!current) return;
-    if (!runtime || !clipName) return current.stop();
-    current.play(await runtime.loadClip(clipName));
+    if (!clipName || (!runtime && !libraryNames.has(clipName))) return current.stop();
+    // Clips of an added library have real hand capture (Mixamo): they move the fingers. ?fingers=0 keeps them still.
+    current.setClipFingers(libraryNames.has(clipName) && params.get("fingers") !== "0");
+    current.play(await (libraryNames.has(clipName) ? library!.loadClip(clipName) : runtime!.loadClip(clipName)));
   }
 
   function status(text: string): void {

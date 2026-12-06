@@ -146,6 +146,8 @@ pub struct ActorRuntime {
     proxy_skins: HashMap<String, (Vec<u16>, Vec<f32>)>,
     masks: HashMap<String, Vec<f32>>,
     library_clips: IndexMap<String, Vec<ClipDef>>,
+    /// Sources of clip libraries added with `add_clip_library`, keyed like `library_clips`.
+    external_sources: HashMap<String, Box<dyn PackSource>>,
     clips: HashMap<String, Arc<Clip>>,
 }
 
@@ -218,6 +220,7 @@ impl ActorRuntime {
             proxy_skins: HashMap::new(),
             masks: HashMap::new(),
             library_clips: IndexMap::new(),
+            external_sources: HashMap::new(),
             clips: HashMap::new(),
         };
         let proxies: Vec<ProxyDef> = rt.manifest.proxies.iter().filter(|p| p.blob.is_none()).cloned().collect();
@@ -442,28 +445,26 @@ impl ActorRuntime {
             let path = format!("{}{}", self.base, r.file);
             let lib: ClipLibrary = json(&self.source.read(&path)?, &path)?;
             let dir = r.file.rfind('/').map_or(String::new(), |i| r.file[..=i].to_string());
-            let mut defs = Vec::with_capacity(lib.clips.len());
-            for c in lib.clips {
-                let rig = lib.rigs.get(&c.rig).ok_or_else(|| Error::unknown("clip rig", &c.rig))?;
-                defs.push(ClipDef {
-                    name: c.name,
-                    file: format!("{dir}{}", c.file),
-                    fps: c.fps,
-                    frame_count: c.frame_count,
-                    looping: c.looping,
-                    bones: rig.bones.clone(),
-                    ref_dirs: rig.ref_dirs.clone(),
-                    root_bone: rig.root_bone.clone(),
-                    source: c.source,
-                    category: c.category,
-                    description: c.description,
-                    encoding: c.encoding,
-                    motion: None,
-                });
-            }
+            let defs = library_defs(lib, &dir)?;
             self.library_clips.insert(name.to_string(), defs);
         }
         Ok(&self.library_clips[name])
+    }
+
+    /// Adds a clip library that is not part of the pack, such as a private one kept beside a
+    /// game: `index` is its index file (a `ClipLibrary` as JSON) in `source`, and its clip files
+    /// are relative to it. Its clips then play like the pack's (`load_clip`, `clip_defs`). Loads
+    /// once per source and index; returns the library's clips.
+    pub fn add_clip_library(&mut self, source: impl PackSource + 'static, index: &str) -> Result<&[ClipDef]> {
+        let key = format!("url:{index}");
+        if !self.library_clips.contains_key(&key) {
+            let lib: ClipLibrary = json(&source.read(index)?, index)?;
+            let dir = index.rfind('/').map_or(String::new(), |i| index[..=i].to_string());
+            let defs = library_defs(lib, &dir)?;
+            self.library_clips.insert(key.clone(), defs);
+            self.external_sources.insert(key.clone(), Box::new(source));
+        }
+        Ok(&self.library_clips[&key])
     }
 
     /// Loads a motion clip listed in the manifest or a loaded clip library (once; later calls
@@ -476,7 +477,15 @@ impl ActorRuntime {
         if def.ref_dirs.len() < def.bones.len() * 3 || def.fps <= 0.0 || def.frame_count == 0 {
             return Err(Error::format(format!("{name}: invalid clip definition")));
         }
-        let data = decode_clip(&def, &self.source.read(&format!("{}{}", self.base, def.file))?)?;
+        // Clips of added libraries come from their own source, with paths relative to it.
+        let in_manifest = self.manifest.clips.iter().any(|c| c.name == name);
+        let library = self.library_clips.iter().find(|(_, defs)| defs.iter().any(|d| d.name == name)).map(|(k, _)| k);
+        let external = library.filter(|k| !in_manifest && self.external_sources.contains_key(*k)).cloned();
+        let bytes = match external {
+            Some(k) => self.external_sources[&k].read(&def.file)?,
+            None => self.source.read(&format!("{}{}", self.base, def.file))?,
+        };
+        let data = decode_clip(&def, &bytes)?;
         let clip = Arc::new(Clip { def, data });
         self.clips.insert(name.to_string(), clip.clone());
         Ok(clip)
@@ -717,4 +726,70 @@ fn stencil_skin(st: &Stencil, base_joints: &[u16], base_weights: &[f32]) -> (Vec
         acc.write_top4(false, &mut joints[r * 4..r * 4 + 4], &mut weights[r * 4..r * 4 + 4]);
     }
     (joints, weights)
+}
+
+/// A clip library's clips as full definitions (rig data filled in, files under `dir`).
+fn library_defs(lib: ClipLibrary, dir: &str) -> Result<Vec<ClipDef>> {
+    let mut defs = Vec::with_capacity(lib.clips.len());
+    for c in lib.clips {
+        let rig = lib.rigs.get(&c.rig).ok_or_else(|| Error::unknown("clip rig", &c.rig))?;
+        defs.push(ClipDef {
+            name: c.name,
+            file: format!("{dir}{}", c.file),
+            fps: c.fps,
+            frame_count: c.frame_count,
+            looping: c.looping,
+            bones: rig.bones.clone(),
+            ref_dirs: rig.ref_dirs.clone(),
+            root_bone: rig.root_bone.clone(),
+            source: c.source,
+            category: c.category,
+            description: c.description,
+            encoding: c.encoding,
+            motion: None,
+        });
+    }
+    Ok(defs)
+}
+
+/// A clip library on its own, without a pack: to animate a character that has no Actors pack (a
+/// MetaHuman), or to read a library kept outside the pack (a private one). `index` is its index
+/// file (a `ClipLibrary` as JSON) in `source`; the clip files are relative to it.
+pub struct ClipLibraryClips {
+    pub name: String,
+    /// The clips, with their rig data filled in and their files as paths in the source.
+    pub defs: Vec<ClipDef>,
+    source: Box<dyn PackSource>,
+    clips: HashMap<String, Arc<Clip>>,
+}
+
+impl std::fmt::Debug for ClipLibraryClips {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipLibraryClips").field("name", &self.name).field("clips", &self.defs.len()).finish()
+    }
+}
+
+impl ClipLibraryClips {
+    pub fn load(source: impl PackSource + 'static, index: &str) -> Result<Self> {
+        let lib: ClipLibrary = json(&source.read(index)?, index)?;
+        let dir = index.rfind('/').map_or(String::new(), |i| index[..=i].to_string());
+        let name = lib.name.clone();
+        let defs = library_defs(lib, &dir)?;
+        Ok(Self { name, defs, source: Box::new(source), clips: HashMap::new() })
+    }
+
+    /// Loads a clip by name (once; later calls return the same clip).
+    pub fn load_clip(&mut self, name: &str) -> Result<Arc<Clip>> {
+        if let Some(c) = self.clips.get(name) {
+            return Ok(c.clone());
+        }
+        let def = self.defs.iter().find(|c| c.name == name).ok_or_else(|| Error::unknown("clip", name))?.clone();
+        if def.ref_dirs.len() < def.bones.len() * 3 || def.fps <= 0.0 || def.frame_count == 0 {
+            return Err(Error::format(format!("{name}: invalid clip definition")));
+        }
+        let data = decode_clip(&def, &self.source.read(&def.file)?)?;
+        let clip = Arc::new(Clip { def, data });
+        self.clips.insert(name.to_string(), clip.clone());
+        Ok(clip)
+    }
 }

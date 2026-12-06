@@ -6,6 +6,8 @@ export interface GltfNode {
   children: number[];
   translation: Vec3;
   rotation: Quat;
+  /** Only filled when parsed with `allowScale` (else scaled nodes are refused). */
+  scale?: Vec3;
 }
 
 export interface GltfChannel {
@@ -27,11 +29,13 @@ export interface Gltf {
   parents: Int32Array;
   joints: number[];
   animations: GltfAnimation[];
+  /** The first skin's inverse bind matrices (column-major, 16 per joint), when it has them. */
+  inverseBindMatrices?: Float32Array;
 }
 
 const COMPONENTS: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
 
-export function parseGlb(buf: Buffer): Gltf {
+export function parseGlb(buf: Buffer, opts: { allowScale?: boolean } = {}): Gltf {
   if (buf.readUInt32LE(0) !== 0x46546c67) throw new Error("Not a GLB file");
   const jsonLen = buf.readUInt32LE(12);
   const json = JSON.parse(buf.subarray(20, 20 + jsonLen).toString("utf8"));
@@ -53,8 +57,9 @@ export function parseGlb(buf: Buffer): Gltf {
 
   const nodes: GltfNode[] = json.nodes.map((n: any) => {
     if (n.matrix) throw new Error(`Node ${n.name}: matrix transforms are not supported`);
-    if (n.scale && n.scale.some((s: number) => Math.abs(s - 1) > 1e-3)) throw new Error(`Node ${n.name}: scaled nodes are not supported`);
-    return { name: n.name ?? "", children: n.children ?? [], translation: n.translation ?? [0, 0, 0], rotation: n.rotation ?? [0, 0, 0, 1] };
+    const scaled = n.scale && n.scale.some((s: number) => Math.abs(s - 1) > 1e-3);
+    if (scaled && !opts.allowScale) throw new Error(`Node ${n.name}: scaled nodes are not supported`);
+    return { name: n.name ?? "", children: n.children ?? [], translation: n.translation ?? [0, 0, 0], rotation: n.rotation ?? [0, 0, 0, 1], ...(opts.allowScale ? { scale: n.scale ?? [1, 1, 1] } : {}) };
   });
   const parents = new Int32Array(nodes.length).fill(-1);
   nodes.forEach((n, i) => n.children.forEach((c) => (parents[c] = i)));
@@ -67,7 +72,8 @@ export function parseGlb(buf: Buffer): Gltf {
     return { name: a.name, duration: Math.max(0, ...channels.map((c) => c.times[c.times.length - 1])), channels };
   });
 
-  return { nodes, parents, joints: json.skins?.[0]?.joints ?? [], animations };
+  const ibm = json.skins?.[0]?.inverseBindMatrices;
+  return { nodes, parents, joints: json.skins?.[0]?.joints ?? [], animations, ...(ibm !== undefined ? { inverseBindMatrices: accessor(ibm) } : {}) };
 }
 
 /** Samples a vec3/quat channel at time t (clamped). */

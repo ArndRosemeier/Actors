@@ -410,6 +410,24 @@ const saved = mh.spec; // the parameters as they are now: create(set, saved) mak
 
 To preview, open [metahuman.html](https://arndrosemeier.github.io/Actors/metahuman.html) on the Pages site (Arnd decided on 2026-12-06 that the site may serve the files: the Pages build unpacks the archive named in `apps/viewer/metahuman-data.txt`, a `metahuman-data-<n>` release asset made from PrivateAssets' `metahuman/` without `raw/` and `solvane/`), or locally serve PrivateAssets' `metahuman/` folder (with CORS) and open `metahuman.html?base=<its URL>` from `npm run dev`: character (or "(create)" with a random-character button, face sliders per region, skin, hair, eyes), clip, outfit, Actors wardrobe and a slider per body control.
 
+### Clip libraries outside the pack (Mixamo and other mocap)
+
+A game can play clips that are not in the human pack: a **clip library** is a folder with an `index.json` (the pack's `ClipLibrary` format: rigs with bone names and rest directions, clips with file, frames, loop and root motion) and the clip files beside it. Use it for animation you may not redistribute as files, such as Mixamo mocap (licensed for use inside games, not as files of their own): keep the library in a private place (PrivateAssets `mixamo/clips/` for Arnd's projects), copy it into the game like the MetaHuman files, and never commit it to Actors, its releases or Pages.
+
+```ts
+import { ClipLibraryClips } from "@actors/core";
+
+const combat = await ClipLibraryClips.load("./mixamo/clips/index.json"); // names: combat.defs
+mh.setClipFingers(true);                 // library clips carry finger poses: fists and weapon grips
+mh.play(await combat.loadClip("sns attack (2)"));
+// or merge them into a runtime: await runtime.addClipLibrary(url), then runtime.loadClip(name)
+```
+
+- Rust: `ClipLibraryClips::load(source, "index.json")` or `ActorRuntime::add_clip_library(source, "index.json")` with any `PackSource`.
+- **Making one** from rigged glTF files (FBX first through FBX2glTF): `npx tsx tools/import-makehuman/src/import-clips.ts <spec.json>`, where the spec names the source, licence, input folder, output folder and the clips (`{ name, file, animation?, loop, category?, description?, trim? }`). Mixamo bone names (`mixamorig:Hips`...) are mapped to the UE names Actors and MetaHumans share, fingers included; other rigs pass their own map to `importRigClip` (`tools/import-makehuman/src/rigclip.ts`). Rest directions come from the files' own T-pose, root motion is in hip heights, 30 fps.
+- **Fingers.** MetaHumans keep their own relaxed hands for the human pack's clips (their finger curls make claws). `mh.setClipFingers(true)` lets a clip's fingers through, which mocap with proper hands (Mixamo) needs for fists and grips; `false` goes back to the bind pose.
+- **Looking at them.** `metahuman.html?base=<metahuman files>&clips=<library index.json>` lists the library's clips in the clip menu (`&fingers=0` keeps the hands still). `node apps/viewer/scripts/clip-reel.mjs "<that URL>" <outDir> [--character Mikel] [--only "a,b"] [--size 480x480] [--view x,y,z,tx,ty,tz]` films each clip as an MP4 with a fixed time step (loops twice), for review pages.
+
 ## Hero costumes
 
 Capes (that swing in Engine), collars, masks, belts and chest emblems with their finishes: see

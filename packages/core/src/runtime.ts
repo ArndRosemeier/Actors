@@ -261,6 +261,24 @@ export class ActorRuntime {
     return this.libraryClips.get(name)!;
   }
 
+  /**
+   * Adds a clip library that is not part of the pack, such as a private one kept beside a game
+   * (`url`: its index, a `ClipLibrary` as JSON; its clip files are relative to it). Its clips then
+   * play like the pack's (`loadClip`, `clipDefs`). Loads once per URL; returns the library's clips.
+   */
+  async addClipLibrary(url: string): Promise<ClipDef[]> {
+    const key = `url:${url}`;
+    if (!this.libraryClips.has(key)) {
+      const lib = await ClipLibraryClips.load(url, this.fetcher);
+      for (const d of lib.defs) this.externalClips.add(d);
+      this.libraryClips.set(key, lib.defs);
+    }
+    return this.libraryClips.get(key)!;
+  }
+
+  /** Clips of added libraries: their files are fetched as they are, not relative to the manifest. */
+  private readonly externalClips = new WeakSet<ClipDef>();
+
   private readonly clipJobs = new Map<string, Promise<Clip>>();
 
   /** Loads a motion clip listed in the manifest or a loaded clip library (once; later calls get the same clip, so treat it as read-only). */
@@ -269,7 +287,7 @@ export class ActorRuntime {
     if (!job) {
       const def = this.clipDefs.find((c) => c.name === name);
       if (!def) return Promise.reject(new Error(`Unknown clip ${name}`));
-      job = this.fetcher(this.baseUrl + def.file).then((buf) => ({ def, data: decodeClip(def, buf) }));
+      job = this.fetcher(this.externalClips.has(def) ? def.file : this.baseUrl + def.file).then((buf) => ({ def, data: decodeClip(def, buf) }));
       job.catch(() => this.clipJobs.delete(name));
       this.clipJobs.set(name, job);
     }
@@ -541,4 +559,44 @@ export function encodeClipI16(bones: number, frames: number, data: Float32Array)
     root.set(data.subarray(f * stride + bones * 4, f * stride + stride), f * 3);
   }
   return new Uint8Array(out);
+}
+
+/**
+ * A clip library on its own, without a pack: to animate a character that has no Actors pack (a MetaHuman), or
+ * to read a library kept outside the pack (a private one). `url` is its index (a `ClipLibrary` as JSON); the
+ * clip files are relative to it.
+ */
+export class ClipLibraryClips {
+  private readonly jobs = new Map<string, Promise<Clip>>();
+
+  private constructor(
+    readonly name: string,
+    /** The clips, with their rig data filled in and their files as URLs. */
+    readonly defs: ClipDef[],
+    private readonly fetcher: Fetcher,
+  ) {}
+
+  static async load(url: string, fetcher: Fetcher = defaultFetcher): Promise<ClipLibraryClips> {
+    const lib = JSON.parse(new TextDecoder().decode(await fetcher(url))) as ClipLibrary;
+    const dir = url.slice(0, url.lastIndexOf("/") + 1);
+    const defs = lib.clips.map(({ rig, ...c }): ClipDef => {
+      const r = lib.rigs[rig];
+      if (!r) throw new Error(`${url}: clip ${c.name} names unknown rig ${rig}`);
+      return { ...r, ...c, file: dir + c.file };
+    });
+    return new ClipLibraryClips(lib.name, defs, fetcher);
+  }
+
+  /** Loads a clip by name (once; later calls get the same clip, so treat it as read-only). */
+  loadClip(name: string): Promise<Clip> {
+    let job = this.jobs.get(name);
+    if (!job) {
+      const def = this.defs.find((c) => c.name === name);
+      if (!def) return Promise.reject(new Error(`Unknown clip ${name}`));
+      job = this.fetcher(def.file).then((buf) => ({ def, data: decodeClip(def, buf) }));
+      job.catch(() => this.jobs.delete(name));
+      this.jobs.set(name, job);
+    }
+    return job;
+  }
 }
