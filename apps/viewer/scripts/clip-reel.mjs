@@ -1,11 +1,12 @@
 // Films clips on a MetaHuman, frame by frame (fixed time step, so the same every run), one MP4 per clip.
 // Usage: node scripts/clip-reel.mjs <metahuman.html URL with ?base=...&clips=...> <outDir> [--character Name]
-//        [--only "clip a,clip b"] [--size 640x640] [--fps 30] [--view x,y,z,tx,ty,tz] [--no-fingers]
+//        [--only "clip a,clip b"] [--size 640x640] [--fps 30] [--view x,y,z,tx,ty,tz] [--no-fingers] [--resume]
+// --resume skips clips whose MP4 is already there.
 // The clips move the fingers (MetaHuman.setClipFingers) unless --no-fingers.
 // Needs ffmpeg on the PATH. Without --only it films every clip of the ?clips library.
 import { chromium } from "playwright-core";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const args = process.argv.slice(2);
@@ -20,6 +21,7 @@ const [w, h] = opt("size", "640x640").split("x").map(Number);
 const fps = Number(opt("fps", "30"));
 const view = opt("view", "1.9,1.35,3.4,0,0.95,0").split(",").map(Number);
 const fingers = !args.includes("--no-fingers");
+const resume = args.includes("--resume");
 const only = opt("only", "")?.split(",").map((s) => s.trim()).filter(Boolean);
 mkdirSync(out, { recursive: true });
 
@@ -48,6 +50,8 @@ const names = await page.evaluate(([w, h, view]) => {
 const clips = only?.length ? only : names;
 
 for (const name of clips) {
+  const file = join(out, `${name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.mp4`);
+  if (resume && existsSync(file)) continue;
   const info = await page.evaluate(async ([name, fingers]) => {
     const { mh, library } = window.metahuman;
     const clip = await library.loadClip(name);
@@ -55,8 +59,9 @@ for (const name of clips) {
     mh.play(clip);
     return { frames: clip.def.frameCount, fps: clip.def.fps, loop: clip.def.loop };
   }, [name, fingers]);
-  // Loops play twice, one-shots once with half a second held at the end.
-  const seconds = ((info.frames - 1) / info.fps) * (info.loop ? 2 : 1) + (info.loop ? 0 : 0.5);
+  // Short loops play twice, long ones (over 4 s) once; one-shots once with half a second held at the end.
+  const length = (info.frames - 1) / info.fps;
+  const seconds = info.loop ? (length > 4 ? length : length * 2) : length + 0.5;
   const count = Math.max(2, Math.round(seconds * fps));
   const dir = join(out, "frames");
   rmSync(dir, { recursive: true, force: true });
@@ -70,7 +75,6 @@ for (const name of clips) {
     }, f === 0 ? 0 : 1 / fps);
     writeFileSync(join(dir, `${String(f).padStart(4, "0")}.png`), Buffer.from(png.split(",")[1], "base64"));
   }
-  const file = join(out, `${name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.mp4`);
   execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-framerate", String(fps), "-i", join(dir, "%04d.png"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "26", "-movflags", "+faststart", file]);
   console.log(`${name}: ${count} frames -> ${file}`);
 }
