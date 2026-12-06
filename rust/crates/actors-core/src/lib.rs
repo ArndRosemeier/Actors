@@ -25,6 +25,7 @@ pub mod deform_recipe;
 mod error;
 pub mod face_rig;
 pub mod format;
+pub mod grip;
 pub mod hands;
 pub mod lod;
 pub mod math;

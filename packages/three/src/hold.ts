@@ -9,7 +9,7 @@
 // fingers close around the handle by its thickness (replacing the clip's finger pose for that hand); a
 // second grip mark brings the other hand to the weapon with two-bone arm IK every frame.
 import * as THREE from "three";
-import { FINGER_LIMITS, PALM_LIMITS, type GripFrame, type GripMark, type HandJoints, type Vec3, handGripFrame, markFrame, twoBoneIk, weaponInHand, wrapFinger } from "@actors/core";
+import { FINGER_LIMITS, type GripFrame, type GripMark, type HandJoints, type JointBend, PALM_LIMITS, THUMB_OVER, type Vec3, bentChain, handGripFrame, markFrame, twoBoneIk, weaponInHand, wrapFinger, wrapThumb } from "@actors/core";
 
 export type Side = "l" | "r";
 
@@ -153,6 +153,8 @@ export class Holds {
   /** Finger bends that close a hand around a handle on its grip frame (local rotations from rest). */
   private bends(side: Side, frame: GripFrame, thickness: number): Held["bends"] {
     const out: Held["bends"] = [];
+    const radius = thickness / 2;
+    const closed: Record<string, Vec3[]> = {};
     for (const finger of FINGERS) {
       // Fingers start at their palm bone, which cups toward the handle; the thumb at its first bone.
       const palm = finger !== "thumb" && !!this.rig.bone(`${finger}_metacarpal_${side}`);
@@ -160,13 +162,23 @@ export class Holds {
       const bones = names.map((n) => this.rig.bone(n));
       const rests = names.map((n) => this.rig.restModel(n));
       if (bones.some((b) => !b) || rests.some((m) => !m)) continue;
-      const pts = rests.map((m) => new THREE.Vector3().setFromMatrixPosition(m!));
+      const pts = rests.map((m) => v3(new THREE.Vector3().setFromMatrixPosition(m!)));
       // The tip: the last bone carried on as far as the one before it, a little shorter.
       const last = pts.length - 1;
-      pts.push(pts[last].clone().add(pts[last].clone().sub(pts[last - 1]).multiplyScalar(0.8)));
+      pts.push(pts[last].map((v, k) => v + (v - pts[last - 1][k]) * 0.8) as Vec3);
       const limits = [...(palm ? [PALM_LIMITS[finger]] : []), ...FINGER_LIMITS[finger]].map((d) => (d * Math.PI) / 180);
-      const radius = thickness / 2;
-      const result = wrapFinger(pts.map(v3), frame.origin, frame.y, radius, limits, { palm, straighten: finger !== "thumb" });
+      let result: JointBend[];
+      if (finger === "thumb") {
+        // The thumb closes over the index and middle fingers, as they lie closed around the handle.
+        const over = ["index", "middle"].map((f) => closed[f]).filter(Boolean);
+        if (!over.length) continue;
+        const mid = over.map((c) => c.length - 3).map((i, n) => over[n][i].map((v, k) => (v + over[n][i + 1][k]) / 2));
+        const aim = mid.reduce((a, m) => a.map((v, k) => v + m[k] / mid.length), [0, 0, 0]) as Vec3;
+        result = wrapThumb(pts, aim, frame.origin, frame.y, radius + THUMB_OVER, limits);
+      } else {
+        result = wrapFinger(pts, frame.origin, frame.y, radius, limits, { palm, straighten: true });
+        closed[finger] = bentChain(pts, result);
+      }
       // Model-space bends (each in the chain as bent so far) as local rotations from rest.
       const acc = new THREE.Quaternion();
       result.forEach((bend, j) => {

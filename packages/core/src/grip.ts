@@ -44,10 +44,8 @@ export interface HandJoints {
  * from the joints' centres, and its axis this far back toward the wrist. A closed hand's knuckles end up
  * about 3 cm from the axis of a 3 cm handle, so each finger bone can lie against it.
  */
-const PALM_DEPTH = 0.012;
+const PALM_DEPTH = 0.008;
 const BACK = 0.01;
-/** The handle runs diagonally across the palm: the business end leans this far toward the fingers (degrees). */
-const GRIP_TILT = 0;
 
 const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const scale = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
@@ -73,9 +71,9 @@ export function handGripFrame(h: HandJoints, thickness: number): GripFrame {
   const fwd = across(sub(knuckles, h.wrist), side);
   let palm = normalize(cross(side, fwd));
   if (dot(palm, sub(h.thumb, knuckles)) < 0) palm = scale(palm, -1);
-  const t = (GRIP_TILT * Math.PI) / 180;
-  const y = normalize(add(scale(side, Math.cos(t)), scale(fwd, Math.sin(t))));
-  const z = across(fwd, y);
+  // The handle runs along the knuckles (which slant across the hand, so it lies diagonally in the palm).
+  const y = side;
+  const z = fwd;
   // From the line through the index and little finger knuckles (the middle ones stand a little further out).
   const base = scale(add(h.index, h.pinky), 0.5);
   const origin = add(base, add(scale(palm, PALM_DEPTH + r), scale(fwd, -BACK)));
@@ -111,6 +109,8 @@ export interface JointBend {
   angle: number;
 }
 
+/** The thumb closes over the closed fingers: around the handle widened by this much (m, two finger radii less the pads). */
+export const THUMB_OVER = 0.013;
 /** Fingers are this thick (m), measured from the bone's line. */
 export const FINGER_RADIUS = 0.0085;
 /** How far a finger pad gives against a handle (m). */
@@ -125,9 +125,12 @@ const SPREAD = (15 * Math.PI) / 180;
  * its limit, `limits`, radians per joint), carrying the rest of the finger with it; a bone that already
  * cuts into the handle opens until it lies against it. The finger wraps around the handle like a hand
  * closed on it. With `options.palm` the chain starts at the finger's palm bone (metacarpal), which first
- * cups the palm toward the handle (up to its limit), as a fist does. Returns each joint's bend, base first.
+ * cups the palm toward the handle (up to its limit), as a fist does. With `options.straighten` the first
+ * finger bone first turns to cross the handle square, by at most `options.spread` radians (default 15
+ * degrees). Returns each
+ * joint's bend, base first.
  */
-export function wrapFinger(chain: Vec3[], origin: Vec3, axis: Vec3, radius: number, limits: number[], options: { palm?: boolean; straighten?: boolean; fingerRadius?: number } = {}): JointBend[] {
+export function wrapFinger(chain: Vec3[], origin: Vec3, axis: Vec3, radius: number, limits: number[], options: { palm?: boolean; straighten?: boolean; spread?: number; fingerRadius?: number } = {}): JointBend[] {
   const fingerRadius = options.fingerRadius ?? FINGER_RADIUS;
   const p = chain.map((v) => [...v] as Vec3);
   const n = p.length - 1;
@@ -143,7 +146,7 @@ export function wrapFinger(chain: Vec3[], origin: Vec3, axis: Vec3, radius: numb
       const dir = normalize(sub(p[j + 1], p[j]));
       const square = across(dir, axis);
       const c = cross(dir, square);
-      const angle = Math.min(Math.atan2(Math.hypot(...c), dot(dir, square)), SPREAD);
+      const angle = Math.min(Math.atan2(Math.hypot(...c), dot(dir, square)), options.spread ?? SPREAD);
       if (angle > 1e-4) {
         spread = quatAxisAngle(normalize(c), angle);
         for (let k = j + 1; k <= n; k++) p[k] = add(p[j], rotate(spread, sub(p[k], p[j])));
@@ -164,7 +167,7 @@ export function wrapFinger(chain: Vec3[], origin: Vec3, axis: Vec3, radius: numb
     };
     // The bone's own part beyond its joint (the joint itself may already lie against the handle).
     // Past the first bone the finger pads give a little (PAD), so the finger hugs the handle.
-    const need = j === 0 ? reach : reach - PAD;
+    const need = j === (options.palm ? 1 : 0) ? reach : reach - PAD;
     const clear = (pts: Vec3[]) => segmentLineDistance(add(p[j], scale(sub(pts[0], p[j]), 0.3)), pts[0], origin, axis) >= need;
     let angle = 0;
     if (options.palm && j === 0) {
@@ -184,6 +187,32 @@ export function wrapFinger(chain: Vec3[], origin: Vec3, axis: Vec3, radius: numb
     out.push(spread[3] < 1 ? axisAngleOf(quatMul(quatAxisAngle(bend, angle), spread)) : { axis: bend, angle });
   }
   return out;
+}
+
+/** Where a chain's joints end up after `bends` (as `wrapFinger` returns them). */
+export function bentChain(chain: Vec3[], bends: JointBend[]): Vec3[] {
+  const p = chain.map((v) => [...v] as Vec3);
+  bends.forEach((b, j) => {
+    const q = quatAxisAngle(b.axis, b.angle);
+    for (let k = j + 1; k < p.length; k++) p[k] = add(p[j], rotate(q, sub(p[k], p[j])));
+  });
+  return p;
+}
+
+/**
+ * Closes the thumb over a closed hand: its first joint swings the thumb so its tip points at `aim` (on
+ * the closed index and middle fingers), by at most `limits[0]`; the other joints then curl toward the
+ * handle (`origin`, `axis`) widened by the fingers under the thumb (`radius`), as `wrapFinger` does.
+ */
+export function wrapThumb(chain: Vec3[], aim: Vec3, origin: Vec3, axis: Vec3, radius: number, limits: number[]): JointBend[] {
+  const from = normalize(sub(chain[chain.length - 1], chain[0]));
+  const to = normalize(sub(aim, chain[0]));
+  const c = cross(from, to);
+  const angle = Math.min(Math.atan2(Math.hypot(...c), dot(from, to)), limits[0]);
+  const first: JointBend = Math.hypot(...c) > 1e-9 ? { axis: normalize(c), angle } : { axis: [1, 0, 0], angle: 0 };
+  const swung = bentChain(chain, [first]);
+  const rest = wrapFinger(swung.slice(1), origin, axis, radius, limits.slice(1));
+  return [first, ...rest];
 }
 
 /** Axis and angle of a rotation. */
@@ -208,13 +237,13 @@ export function segmentLineDistance(a: Vec3, b: Vec3, origin: Vec3, axis: Vec3):
   return Math.hypot(...add(pa, scale(pd, t)));
 }
 
-/** Bend limits per joint (degrees): base, middle, tip. The thumb folds less. */
+/** Bend limits per joint (degrees): base, middle, tip. The thumb's first joint swings it across the palm. */
 export const FINGER_LIMITS: Record<string, [number, number, number]> = {
   index: [90, 100, 75],
   middle: [90, 100, 75],
   ring: [95, 100, 75],
   pinky: [100, 100, 75],
-  thumb: [35, 55, 70],
+  thumb: [70, 40, 60],
 };
 
 /** How far each finger's palm bone (metacarpal) may cup toward a handle (degrees); the outer ones move most. */

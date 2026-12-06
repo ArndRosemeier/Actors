@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type Vec3, quatAxisAngle } from "./index";
-import { handGripFrame, segmentLineDistance, twoBoneIk, weaponInHand, wrapFinger } from "./grip";
+import { handGripFrame, segmentLineDistance, twoBoneIk, weaponInHand, wrapFinger, wrapThumb } from "./grip";
 
 const rot = (q: number[], v: Vec3): Vec3 => {
   const [x, y, z, w] = q;
@@ -51,6 +51,17 @@ describe("grip", () => {
       }
     });
     for (let k = 0; k < 3; k++) expect(segmentLineDistance(p[k], p[k + 1], f.origin, f.y)).toBeGreaterThan(0.02);
+  });
+
+  it("matches the Rust port (rust/crates/actors-core/src/grip.rs)", () => {
+    const f = handGripFrame(hand, 0.032);
+    const chain: Vec3[] = [[0.01, 0, 0.095], [0.01, 0, 0.14], [0.01, 0, 0.168], [0.01, 0, 0.19]];
+    const r = wrapFinger(chain, f.origin, f.y, 0.02, [90, 100, 75].map((d) => (d * Math.PI) / 180), { straighten: true });
+    [1.007317, 1.745329, 0.410152].forEach((w, i) => expect(r[i].angle).toBeCloseTo(w, 5));
+    expect(dist(f.origin, [0.001644, -0.024, 0.075136])).toBeLessThan(1e-5);
+    const thumb: Vec3[] = [[0.03, -0.01, 0.02], [0.05, -0.015, 0.05], [0.06, -0.02, 0.07], [0.065, -0.02, 0.085]];
+    const t = wrapThumb(thumb, [0.02, -0.05, 0.1], f.origin, f.y, 0.029, [70, 40, 60].map((d) => (d * Math.PI) / 180));
+    [0.671297, -0.689405, -0.148353].forEach((w, i) => expect(t[i].angle).toBeCloseTo(w, 5));
   });
 
   it("brings an arm's wrist to a target, the elbow toward the pole", () => {

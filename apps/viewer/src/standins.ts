@@ -83,6 +83,10 @@ export const STAND_INS: Record<string, () => StandIn> = {
     g.add(part(new THREE.SphereGeometry(0.035, 12, 8), brass, 0.87));
     return { object: g, mark: mark(0, 0.032), options: { second: mark(-0.45, 0.032) } };
   },
+  /** The dagger in the left hand (dual wield). */
+  daggerl: () => ({ ...STAND_INS.dagger(), options: { hand: "l" } }),
+  /** The staff in one hand (the magic pack's clips carry it one-handed). */
+  staff1: () => ({ ...STAND_INS.staff(), options: {} }),
   /** Round shield, 60 cm, held in the left hand by a grip across its centre; +Z (the face) outward. */
   shield: () => {
     const g = new THREE.Group();
