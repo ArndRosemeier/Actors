@@ -1,13 +1,14 @@
 # Builds the character generator (importer -> pack -> Vite build) and deploys it to GitHub Pages.
-# Pull requests only build and test; pushes to main (or a manual run) also deploy.
-# It also builds the installable packages and, on main, publishes them as GitHub release
+# Only on main (and by hand): it is the deploy, not the check of a pull request (ci.yml is).
+# When the importers or the packages they import changed, it imports the packs again first
+# (about 20 minutes); otherwise it reuses them.
+# It also builds the installable packages and publishes them as GitHub release
 # v<version> when that release doesn't exist yet (bump the package versions to cut a new one).
 name: Pages
 
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -120,7 +121,6 @@ jobs:
           path: apps/viewer/dist
 
   deploy:
-    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     environment:
