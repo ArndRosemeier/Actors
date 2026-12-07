@@ -83,6 +83,28 @@ await page.evaluate(() => {
     const legs = /colliders/.test(mesh.material.customProgramCacheKey?.() ?? "") ? window.__actors.character.actor.colliders : null;
     const push = (t) => {
       const C = legs.uCenter.value;
+      const sm = (e0, e1, x) => { const u = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return u * u * (3 - 2 * u); };
+      // The seated drape of colliders.ts (DRAPE): cloth past a level thigh's knee hangs down from it.
+      for (let i = 0; i < legs.uCapA.value.length; i += 2) {
+        const A = legs.uCapA.value[i], B = legs.uCapB.value[i], r = A.w;
+        if (r <= 0) continue;
+        const ab = [B.x - A.x, B.y - A.y, B.z - A.z];
+        const al = Math.max(Math.hypot(...ab), 1e-5);
+        const axis = ab.map((x) => x / al);
+        const level = sm(0.35, 0.75, 1 - Math.abs(axis[1]));
+        const fl = Math.hypot(axis[0], axis[2]);
+        if (level <= 0 || fl < 1e-4) continue;
+        const fwd = [axis[0] / fl, 0, axis[2] / fl];
+        const rel = [t[0] - B.x, t[1] - B.y, t[2] - B.z];
+        const along = rel[0] * fwd[0] + rel[2] * fwd[2];
+        const past = along - r;
+        if (past <= 0) continue;
+        const lat = Math.hypot(rel[0] - fwd[0] * along, rel[2] - fwd[2] * along);
+        const k = level * (1 - sm(1.6 * r, 3.0 * r, lat));
+        t[0] -= fwd[0] * past * k;
+        t[1] -= past * k * sm(-r, 0, rel[1]);
+        t[2] -= fwd[2] * past * k;
+      }
       let ox = t[0] - C.x, oz = t[2] - C.z;
       const ol = Math.hypot(ox, oz);
       const n = ol > 1e-4 ? [ox / ol, 0, oz / ol] : [0, 0, 1];
