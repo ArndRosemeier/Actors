@@ -1532,6 +1532,221 @@ export class MetaHuman {
     this.skinNormal = normal;
     this.skin = want;
   }
+  /**
+   * The skin and eyes as the game sees them, baked into textures: for the head and the body, the colour map times the
+   * material colour with the people's skin pattern (racepatterns.ts) drawn in; for the eyes the iris colour and pupil
+   * shape. Rendered in UV space (the scalp under hair cards left out: the game swaps hair; a glow is not baked). One
+   * entry per material; texels no triangle covers keep the map's own colour. The body's outfit placeholder (grey in
+   * the colour map, seams in the normal and roughness maps) is filled with skin (normalMap, roughnessMap: new maps).
+   * The skin tone and a tint are already in the maps (setSkin). Needs WebGL (a browser).
+   */
+  bakeSkin(): { material: THREE.MeshStandardMaterial; texture: THREE.DataTexture; normalMap?: THREE.DataTexture; roughnessMap?: THREE.DataTexture }[] {
+    const out: { material: THREE.MeshStandardMaterial; texture: THREE.DataTexture; normalMap?: THREE.DataTexture; roughnessMap?: THREE.DataTexture }[] = [];
+    const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: false });
+    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const copy = new THREE.ShaderMaterial({
+      uniforms: { t: { value: null } },
+      vertexShader: "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4( position.xy, 0.0, 1.0 ); }",
+      // alpha 0: not drawn by the skin (the bake's texels are 1), so the seams can be grown over it
+      fragmentShader: "uniform sampler2D t; varying vec2 vUv; void main() { gl_FragColor = vec4( texture2D( t, vUv ).rgb, 0.0 ); }",
+      depthTest: false,
+      depthWrite: false,
+    });
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), copy);
+    quad.frustumCulled = false;
+    const BAKED = new Set(["metahuman-head", "metahuman-skin", "metahuman-iris"]);
+    const meshes: THREE.Mesh[] = [];
+    this.object.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh);
+    });
+    try {
+      for (const source of meshes) {
+        const list = (Array.isArray(source.material) ? source.material : [source.material]) as THREE.MeshStandardMaterial[];
+        for (const [mi, mat] of list.entries()) {
+          if (!BAKED.has(mat.customProgramCacheKey()) || !mat.map?.image || out.some((o) => o.material === mat)) continue;
+          const def = { mesh: source };
+          const img = mat.map.image as { width: number; height: number };
+          const rt = new THREE.WebGLRenderTarget(img.width, img.height, { depthBuffer: false });
+          // 1. the map as it is (raw bytes: no colour conversion either way)
+          const raw = mat.map.clone();
+          raw.colorSpace = THREE.NoColorSpace;
+          raw.flipY = mat.map.flipY;
+          raw.needsUpdate = true;
+          copy.uniforms.t.value = raw;
+          // a plane's uv runs bottom-up like the render target's rows
+          renderer.setRenderTarget(rt);
+          renderer.autoClear = false;
+          renderer.clear();
+          renderer.render(quad, camera);
+          // MetaHuman's body colour map is a flat grey where its default outfit covers the skin (torso, thighs):
+          // fill that from the skin around it, so a bare torso is skin (the normal map keeps its detail)
+          let patched: THREE.DataTexture | undefined;
+          let extraMaps: { normalMap?: THREE.DataTexture; roughnessMap?: THREE.DataTexture } | undefined;
+          if (mat.customProgramCacheKey() === "metahuman-skin") {
+            const src = new Uint8Array(img.width * img.height * 4);
+            renderer.readRenderTargetPixels(rt, 0, 0, img.width, img.height, src);
+            // the grey and a 4 texel seam around it, filled from the skin around (push-pull: means over ever larger
+            // squares, the nearest skin carried in)
+            const W = img.width, H = img.height;
+            const hole = new Uint8Array(W * H);
+            for (let i = 0; i < W * H; i++) hole[i] = src[i * 4] > 30 && src[i * 4] - src[i * 4 + 2] < 9 ? 1 : 0;
+            for (let pass = 0; pass < 4; pass++) {
+              const grow = hole.slice();
+              for (let y = 0; y < H; y++)
+                for (let x = 0; x < W; x++)
+                  if (hole[y * W + x]) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                    const xx = x + dx, yy = y + dy;
+                    if (xx >= 0 && yy >= 0 && xx < W && yy < H) grow[yy * W + xx] = 1;
+                  }
+              hole.set(grow);
+            }
+            const filled = hole.reduce((a, h) => a + h, 0);
+            if (filled) {
+              fillHoles(src, hole, W, H);
+              // the normal and roughness maps draw the outfit's seams there: flat skin and the roughness around
+              for (const slot of ["normalMap", "roughnessMap"] as const) {
+                const t = mat[slot];
+                const ti = t?.image as { width: number; height: number } | undefined;
+                if (!t || !ti?.width) continue;
+                const w2 = ti.width, h2 = ti.height;
+                const rt2 = new THREE.WebGLRenderTarget(w2, h2, { depthBuffer: false });
+                const plain = t.clone();
+                plain.colorSpace = THREE.NoColorSpace;
+                plain.needsUpdate = true;
+                copy.uniforms.t.value = plain;
+                renderer.setRenderTarget(rt2);
+                renderer.clear();
+                renderer.render(quad, camera);
+                const px2 = new Uint8Array(w2 * h2 * 4);
+                renderer.readRenderTargetPixels(rt2, 0, 0, w2, h2, px2);
+                for (let i = 3; i < px2.length; i += 4) px2[i] = 255;
+                renderer.setRenderTarget(rt);
+                plain.dispose();
+                rt2.dispose();
+                const hole2 = new Uint8Array(w2 * h2);
+                for (let y = 0; y < h2; y++) for (let x = 0; x < w2; x++) hole2[y * w2 + x] = hole[Math.floor((y * H) / h2) * W + Math.floor((x * W) / w2)];
+                if (slot === "normalMap") {
+                  for (let i = 0; i < w2 * h2; i++) if (hole2[i]) (px2[i * 4] = 128), (px2[i * 4 + 1] = 128), (px2[i * 4 + 2] = 255);
+                } else fillHoles(px2, hole2, w2, h2);
+                const d = new THREE.DataTexture(px2, w2, h2, THREE.RGBAFormat, THREE.UnsignedByteType);
+                d.colorSpace = THREE.NoColorSpace;
+                d.flipY = false;
+                d.wrapS = t.wrapS;
+                d.wrapT = t.wrapT;
+                d.repeat.copy(t.repeat);
+                d.offset.copy(t.offset);
+                d.needsUpdate = true;
+                (extraMaps ??= {})[slot] = d;
+              }
+            }
+            if (filled) {
+              patched = new THREE.DataTexture(src, img.width, img.height, THREE.RGBAFormat, THREE.UnsignedByteType);
+              patched.colorSpace = mat.map.colorSpace;
+              patched.flipY = false;
+              patched.wrapS = mat.map.wrapS;
+              patched.wrapT = mat.map.wrapT;
+              patched.repeat.copy(mat.map.repeat);
+              patched.offset.copy(mat.map.offset);
+              patched.center.copy(mat.map.center);
+              patched.rotation = mat.map.rotation;
+              patched.channel = mat.map.channel;
+              patched.generateMipmaps = true;
+              patched.minFilter = THREE.LinearMipmapLinearFilter;
+              patched.needsUpdate = true;
+              const plain = patched.clone();
+              plain.colorSpace = THREE.NoColorSpace;
+              plain.needsUpdate = true;
+              copy.uniforms.t.value = plain;
+              renderer.clear();
+              renderer.render(quad, camera);
+              plain.dispose();
+            }
+          }
+          // 2. the skin in UV space on top (the triangles the map is drawn with, uncovered: hidden skin too)
+          const g = def.mesh.geometry.clone();
+          g.morphAttributes = {};
+          let full: ArrayLike<number> | undefined = def.mesh === this.bodyMesh ? this.bodyIndex : this.headIndex.get(def.mesh)?.array;
+          if (Array.isArray(source.material) && g.groups.length) {
+            // only this material's triangles (the groups index the drawn index)
+            const at = g.index!.array, keep: number[] = [];
+            for (const gr of g.groups) if ((gr.materialIndex ?? 0) === mi) for (let t = gr.start; t < Math.min(at.length, gr.start + gr.count); t++) keep.push(at[t]);
+            full = keep;
+          }
+          if (full) g.setIndex(Array.from(full));
+          g.clearGroups();
+          g.setDrawRange(0, Infinity);
+          const uv = g.getAttribute("uv") as THREE.BufferAttribute;
+          mat.map.updateMatrix();
+          let tu = Infinity, tv = Infinity;
+          const q = new THREE.Vector3();
+          for (let i = 0; i < uv.count; i++) {
+            q.set(uv.getX(i), uv.getY(i), 1).applyMatrix3(mat.map.matrix);
+            tu = Math.min(tu, q.x);
+            tv = Math.min(tv, q.y);
+          }
+          const bake = mat.clone();
+          if (patched) bake.map = patched;
+          const own = mat.onBeforeCompile;
+          const tile = { value: new THREE.Vector2(Math.floor(tu + 1e-4), Math.floor(tv + 1e-4)) };
+          bake.onBeforeCompile = (sh, r) => {
+            own.call(mat, sh, r);
+            sh.uniforms.uTile = tile;
+            sh.vertexShader = sh.vertexShader
+              .replace("#include <common>", "#include <common>\nuniform vec2 uTile;")
+              .replace("#include <project_vertex>", "#include <project_vertex>\ngl_Position = vec4( ( vMapUv - uTile ) * 2.0 - 1.0, 0.0, 1.0 );");
+            sh.fragmentShader = sh.fragmentShader
+              .replaceAll("diffuseColor.rgb = mix( diffuseColor.rgb, scalpColour, 0.85 * vHairCover );", "")
+              .replace("#include <alphamap_fragment>", "gl_FragColor = vec4( sRGBTransferOETF( vec4( diffuseColor.rgb, 1.0 ) ).rgb, 1.0 );\nreturn;\n#include <alphamap_fragment>");
+          };
+          bake.customProgramCacheKey = () => `${mat.customProgramCacheKey()}|uv-bake`;
+          bake.side = THREE.DoubleSide;
+          bake.transparent = false;
+          bake.blending = THREE.NoBlending;
+          bake.depthTest = false;
+          bake.depthWrite = false;
+          const mesh = new THREE.Mesh(g, bake);
+          mesh.frustumCulled = false;
+          renderer.render(mesh, camera);
+          const px = new Uint8Array(img.width * img.height * 4);
+          renderer.readRenderTargetPixels(rt, 0, 0, img.width, img.height, px);
+          renderer.setRenderTarget(null);
+          growSeams(px, img.width, img.height, 8); // filtering across a UV seam must find baked colour, not the old map
+          const texture = new THREE.DataTexture(px, img.width, img.height, THREE.RGBAFormat, THREE.UnsignedByteType);
+          texture.colorSpace = THREE.SRGBColorSpace;
+          texture.flipY = false;
+          texture.wrapS = mat.map.wrapS;
+          texture.wrapT = mat.map.wrapT;
+          texture.repeat.copy(mat.map.repeat);
+          texture.offset.copy(mat.map.offset);
+          texture.needsUpdate = true;
+          out.push({ material: mat, texture, ...extraMaps });
+          g.dispose();
+          bake.dispose();
+          raw.dispose();
+          patched?.dispose();
+          rt.dispose();
+        }
+      }
+    } finally {
+      copy.dispose();
+      quad.geometry.dispose();
+      renderer.dispose();
+      renderer.forceContextLoss();
+    }
+    return out;
+  }
+
+  /** The hair cards worn now, per kind and groom (to export each groom on its own). */
+  get groomMeshes(): { kind: MetaHumanHairKind; groom: string; meshes: THREE.Mesh[] }[] {
+    const out: { kind: MetaHumanHairKind; groom: string; meshes: THREE.Mesh[] }[] = [];
+    for (const c of this.cards) {
+      let e = out.find((o) => o.kind === c.kind);
+      if (!e) out.push((e = { kind: c.kind, groom: this.hair[c.kind]?.groom ?? c.kind, meshes: [] }));
+      e.meshes.push(c.mesh);
+    }
+    return out;
+  }
+
   private skinToken = 0;
   private skinMap?: THREE.Texture;
   private skinNormal?: THREE.Texture;
@@ -1989,7 +2204,13 @@ export class MetaHuman {
    * What an export needs (metahumanExport.ts), in rest pose: the body mesh with its full index (cover() leaves out
    * what garments hide), and each worn garment's mesh with the body vertices it hides (its pack cover, as cover()).
    */
-  exportParts(): { body: THREE.SkinnedMesh; bodyIndex: Uint32Array | Uint16Array; garments: { name: string; mesh: THREE.SkinnedMesh; data: MeshData; hides: Uint32Array }[] } {
+  exportParts(): {
+    body: THREE.SkinnedMesh;
+    bodyIndex: Uint32Array | Uint16Array;
+    garments: { name: string; mesh: THREE.SkinnedMesh; data: MeshData; hides: Uint32Array }[];
+    /** All triangles of a head mesh (worn garments cut the neck under a collar; a game hides by body vertices only). */
+    fullIndex: (mesh: THREE.Mesh) => ArrayLike<number> | undefined;
+  } {
     this.stop();
     this.object.updateMatrixWorld(true);
     const g = this.bodyMesh.geometry;
@@ -2018,7 +2239,7 @@ export class MetaHuman {
       for (let i = 0; i < n; i++) if (hide[i]) hides.push(i);
       return { name, mesh, data, hides: Uint32Array.from(hides) };
     });
-    return { body: this.bodyMesh, bodyIndex, garments };
+    return { body: this.bodyMesh, bodyIndex, garments, fullIndex: (mesh) => this.headIndex.get(mesh)?.array };
   }
 
   /**
@@ -3199,6 +3420,110 @@ export function hairFromColour(hex: string): Pick<MetaHumanHair, "melanin" | "re
   }
   // a hue no melanin makes (green leaves, violet, blue-silver): a dye
   return best.hue > 0.3 ? { melanin: best.melanin, redness: best.redness, dye: hex } : { melanin: best.melanin, redness: best.redness };
+}
+
+/**
+ * Grows the texels with alpha > 0 (RGBA bytes, W × H) over their neighbours with alpha 0 by `passes` texels (the
+ * mean of the grown neighbours), then makes every texel opaque.
+ */
+export function growSeams(px: Uint8Array, W: number, H: number, passes: number): void {
+  const done = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) done[i] = px[i * 4 + 3] > 0 ? 1 : 0;
+  for (let pass = 0; pass < passes; pass++) {
+    const next = done.slice();
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        if (done[i]) continue;
+        let r = 0, g = 0, b = 0, n = 0;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+          const j = yy * W + xx;
+          if (!done[j]) continue;
+          r += px[j * 4];
+          g += px[j * 4 + 1];
+          b += px[j * 4 + 2];
+          n++;
+        }
+        if (!n) continue;
+        px[i * 4] = r / n;
+        px[i * 4 + 1] = g / n;
+        px[i * 4 + 2] = b / n;
+        next[i] = 1;
+      }
+    done.set(next);
+  }
+  for (let i = 0; i < W * H; i++) px[i * 4 + 3] = 255;
+}
+
+/**
+ * Fills the texels marked in `hole` (RGBA bytes, W × H, alpha kept) from the others: push-pull, so each hole gets
+ * the colours around it, smoothly blended over its size.
+ */
+export function fillHoles(px: Uint8Array, hole: Uint8Array, W: number, H: number): void {
+  const levels: { w: number; h: number; c: Float32Array; a: Uint8Array }[] = [];
+  let w = W, h = H;
+  let c = new Float32Array(W * H * 3), a = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    if (hole[i]) continue;
+    c[i * 3] = px[i * 4];
+    c[i * 3 + 1] = px[i * 4 + 1];
+    c[i * 3 + 2] = px[i * 4 + 2];
+    a[i] = 1;
+  }
+  levels.push({ w, h, c, a });
+  while (w > 1 || h > 1) {
+    const nw = Math.max(1, Math.ceil(w / 2)), nh = Math.max(1, Math.ceil(h / 2));
+    const nc = new Float32Array(nw * nh * 3), na = new Uint8Array(nw * nh), n = new Float32Array(nw * nh);
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (!a[i]) continue;
+        const j = (y >> 1) * nw + (x >> 1);
+        nc[j * 3] += c[i * 3];
+        nc[j * 3 + 1] += c[i * 3 + 1];
+        nc[j * 3 + 2] += c[i * 3 + 2];
+        n[j]++;
+      }
+    for (let j = 0; j < nw * nh; j++)
+      if (n[j]) {
+        nc[j * 3] /= n[j];
+        nc[j * 3 + 1] /= n[j];
+        nc[j * 3 + 2] /= n[j];
+        na[j] = 1;
+      }
+    w = nw;
+    h = nh;
+    c = nc;
+    a = na;
+    levels.push({ w, h, c, a });
+  }
+  for (let k = levels.length - 2; k >= 0; k--) {
+    const L = levels[k], U = levels[k + 1];
+    for (let y = 0; y < L.h; y++)
+      for (let x = 0; x < L.w; x++) {
+        const i = y * L.w + x;
+        if (L.a[i]) continue;
+        // bilinear in the coarser level (filled already)
+        const fx = Math.min(U.w - 1, Math.max(0, (x + 0.5) / 2 - 0.5)), fy = Math.min(U.h - 1, Math.max(0, (y + 0.5) / 2 - 0.5));
+        const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(U.w - 1, x0 + 1), y1 = Math.min(U.h - 1, y0 + 1);
+        const tx = fx - x0, ty = fy - y0;
+        for (let ch = 0; ch < 3; ch++) {
+          const top = U.c[(y0 * U.w + x0) * 3 + ch] * (1 - tx) + U.c[(y0 * U.w + x1) * 3 + ch] * tx;
+          const bottom = U.c[(y1 * U.w + x0) * 3 + ch] * (1 - tx) + U.c[(y1 * U.w + x1) * 3 + ch] * tx;
+          L.c[i * 3 + ch] = top * (1 - ty) + bottom * ty;
+        }
+        L.a[i] = 1;
+      }
+  }
+  const top = levels[0].c;
+  for (let i = 0; i < W * H; i++) {
+    if (!hole[i]) continue;
+    px[i * 4] = top[i * 3];
+    px[i * 4 + 1] = top[i * 3 + 1];
+    px[i * 4 + 2] = top[i * 3 + 2];
+  }
 }
 
 /**
