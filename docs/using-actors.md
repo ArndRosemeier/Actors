@@ -404,6 +404,10 @@ const mh = await MetaHuman.create(set, {
 const saved = mh.spec; // the parameters as they are now: create(set, saved) makes the same character again
 ```
 
+### MetaHumans in a game engine
+
+`exportMetaHumanCharacter(mh, { clips: [{ name: "idle", clip }] })` gives a glb of the character without its Actors garments (body mesh named `body`, face, hair, eyes, parts, skeleton in rest pose, the clips baked at 30 fps); `exportMetaHumanGarments(mh)` gives one glb per worn garment (the skeleton and one skinned mesh named after the garment) with `info`: `layer` (drawing order), `tint` (`colour`, `meanLum`: recolour as tint × texel / meanLum, the whole garment), `hidesBodyVertices` (vertices of `body` to drop when all three of a triangle's are hidden) and `joints`. Bind garments to the character's joints by name. `apps/viewer/scripts/mh-export.mjs <metahuman.html?base=...> <outDir> [spec.json]` runs both for a spec (people, build, hair, outfits). Epic MetaHuman content: ship the files inside a built game only.
+
 ### Fantasy peoples on MetaHumans
 
 The ten races of `@actors/human` (human, elf, dwarf, halfling, sylvan, giantkin, orc, goblin, drakeborn, umbral) work on MetaHumans too. MetaHuman Creator only makes humans, so the race is a set of shape passes after its body controls and face sliders (`MetaHumanRace`, `mh.setRace(race | null)`, or `spec.race` in `MetaHuman.create`):

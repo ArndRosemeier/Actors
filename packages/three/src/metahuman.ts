@@ -1761,6 +1761,27 @@ export class MetaHuman {
   }
 
   /**
+   * What an export needs (metahumanExport.ts), in rest pose: the body mesh with its full index (cover() leaves out
+   * what garments hide), and each worn garment's mesh with the body vertices it hides (its pack cover, as cover()).
+   */
+  exportParts(): { body: THREE.SkinnedMesh; bodyIndex: Uint32Array | Uint16Array; garments: { name: string; mesh: THREE.SkinnedMesh; data: MeshData; hides: Uint32Array }[] } {
+    this.stop();
+    this.object.updateMatrixWorld(true);
+    const g = this.bodyMesh.geometry;
+    const bodyIndex = this.bodyIndex ?? (g.index!.array as Uint32Array | Uint16Array);
+    const geo = this.deformables.find((d) => d.mesh === this.bodyMesh)?.geo;
+    const inv = this.wearing?.map.inverse;
+    const n = g.getAttribute("position").count;
+    const garments = [...this.worn].map(([name, { data, mesh }]) => {
+      const hidden = new Set(data.hidesBaseVertices ?? []);
+      const hides: number[] = [];
+      if (geo && inv && hidden.size) for (let i = 0; i < n; i++) if (hidden.has(inv[geo[i]])) hides.push(i);
+      return { name, mesh, data, hides: Uint32Array.from(hides) };
+    });
+    return { body: this.bodyMesh, bodyIndex, garments };
+  }
+
+  /**
    * Wears garments of the Actors human pack (`runtime`, e.g. ActorRuntime.shared(".../human/manifest.json"); names
    * of its meshes with role "garment"), fitted to this MetaHuman's body as it is and as it changes, skinned to its
    * skeleton. Uses the set's makehuman map (the pack's base mesh on the neutral MetaHuman). Garments already worn and
