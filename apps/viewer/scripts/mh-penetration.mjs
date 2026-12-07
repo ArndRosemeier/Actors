@@ -104,9 +104,11 @@ await page.evaluate(() => {
       if (past <= 0) continue;
       const lat = Math.hypot(rel[0] - fwd[0] * along, rel[2] - fwd[2] * along);
       const k = level * (1 - sm(1.6 * r, 3.0 * r, lat));
-      t[0] -= fwd[0] * past * k;
-      t[1] -= past * k * sm(-r, 0, rel[1]);
-      t[2] -= fwd[2] * past * k;
+      const ang = 1.45 * k * sm(-r, 0, rel[1]), c = Math.cos(ang), s = Math.sin(ang);
+      const f2 = past * c + rel[1] * s, y2 = -past * s + rel[1] * c;
+      t[0] += fwd[0] * (f2 - past);
+      t[1] += y2 - rel[1];
+      t[2] += fwd[2] * (f2 - past);
     }
     const ox = t[0] - C.x, oz = t[2] - C.z;
     const ol = Math.hypot(ox, oz);

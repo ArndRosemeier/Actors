@@ -95,8 +95,12 @@ for ( int i = 0; i < ${MAX_COLLIDERS}; i += 2 ) {
   vec3 lat = rel - fwd * dot( rel, fwd );
   lat.y = 0.0;
   float k = level * ( 1.0 - smoothstep( 1.6 * r, 3.0 * r, length( lat ) ) );
-  // back to the knee's front; what reached out level with the knee or above it drops by as much
-  transformed += ( vec3( 0.0, - past * smoothstep( - r, 0.0, rel.y ), 0.0 ) - fwd * past ) * k;
+  // turn it down about the knee's front, as a hem falls from a lap: a turn keeps stacked layers apart and in order.
+  // What hangs below the knee already stays as it is.
+  float ang = 1.45 * k * smoothstep( - r, 0.0, rel.y );
+  float c = cos( ang ), s = sin( ang );
+  float f2 = past * c + rel.y * s, y2 = - past * s + rel.y * c;
+  transformed += fwd * ( f2 - past ) + vec3( 0.0, y2 - rel.y, 0.0 );
 }
 `;
 
