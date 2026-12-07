@@ -51,6 +51,13 @@ export interface WardrobeItem {
   /** Texture size (pixels). */
   texSize?: number;
   fabric?: Fabric;
+  /**
+   * Depth among the worn garments, as the medieval wardrobe's `layer` (tag "layer:<n>"; tunics 0.6, mail 2, surcoats
+   * 2.5): for garments that must lie over others whatever order they are put on in (a coat over a long tunic).
+   */
+  layer?: number;
+  /** How far the garment stands off the body (m; default 0.002): more for one worn over loose garments of its own layer or below. */
+  inflate?: number;
   /** CC-BY items must credit `author`; absent = CC0. */
   license?: "CC-BY";
   author?: string;
@@ -94,7 +101,7 @@ export const WARDROBE: WardrobeItem[] = [
   { name: "embroidered-tunic", pack: "shirts02", id: "elvs_male_boho_top1", label: "Embroidered tunic", category: "Tops", occupies: TOP, license: "CC-BY", author: "Elvaerwyn" },
   { name: "laced-chemise", pack: "shirts02", id: "punkduck_lace_up_blouse", label: "Laced chemise", category: "Tops", occupies: TOP, gender: "female", license: "CC-BY", author: "punkduck" },
   { name: "peasant-blouse", pack: "shirts03", id: "elvs_ruffle_sleeve_peasant_blouse_1", label: "Peasant blouse", category: "Tops", occupies: TOP, gender: "female", license: "CC-BY", author: "Elvaerwyn" },
-  { name: "open-coat", pack: "shirts02", id: "mindfront_cardigan_long_open_front", label: "Long open coat", category: "Tops", occupies: ["coat"], skirt: true, license: "CC-BY", author: "Mindfront" },
+  { name: "open-coat", pack: "shirts02", id: "mindfront_cardigan_long_open_front", label: "Long open coat", category: "Tops", occupies: ["coat"], skirt: true, layer: 2.5, inflate: 0.025, license: "CC-BY", author: "Mindfront" },
   { name: "retro-top", pack: "shirts03", id: "punkduck_retro_top", label: "Retro top", category: "Tops", occupies: TOP, gender: "female", license: "CC-BY", author: "punkduck" },
   { name: "shirt-tie", pack: "shirts02", id: "elvs_male_shirt_tie_tucked1", label: "Shirt and tie", category: "Tops", occupies: TOP, gender: "male", tucked: true, license: "CC-BY", author: "Elvaerwyn" },
 

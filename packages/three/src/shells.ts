@@ -17,6 +17,8 @@
  * body (the anchors) moves by three's linear skinning and its Actors garments by dual quaternions.
  */
 
+import { TriangleGrid, surfaceNormals } from "./coverage";
+
 /** Space between the skin and the first garment, and between garment layers, in metres. */
 export const GAP = 0.002;
 
@@ -41,6 +43,11 @@ export interface ShellOptions {
   reachRings?: number;
   /** Also pull points of inner garments that stand out past a layer over them back under it (default off). */
   capInner?: boolean;
+  /**
+   * How far off the body a garment point still counts as lying on it, in metres (default 0.05): a layer under others
+   * that reaches further is taken for a brim or a flap. Garments made thick (armour over padding over mail) need more.
+   */
+  standOff?: number;
 }
 
 /** Default space between garment layers. */
@@ -297,6 +304,7 @@ export function bindShells(inputs: ShellInput[], body: BodySurface, under: Shell
   const layerGap = options.layerGap ?? LAYER_GAP, maxLift = options.maxLift ?? 0.02;
   const seed = options.toSkin ? body.seed : null;
   const reachRings = options.reachRings ?? 1;
+  const standOff = options.standOff ?? 0.05;
   const { positions: BP, normals: BN, vertexCount, triangles: T, vertexTris, neighbours } = body;
   const sorted = [...inputs].sort((a, b) => a.order - b.order);
   const unders = [...under].sort((a, b) => a.order - b.order);
@@ -321,7 +329,7 @@ export function bindShells(inputs: ShellInput[], body: BodySurface, under: Shell
       for (let v = 0; v < base.length; v++) {
         const s = seed ? seed[base[v]] : base[v], b = s * 3;
         const h = (rest[v * 3] - BP[b]) * BN[b] + (rest[v * 3 + 1] - BP[b + 1]) * BN[b + 1] + (rest[v * 3 + 2] - BP[b + 2]) * BN[b + 2];
-        if (h > top[s] && h < 0.05) top[s] = h;
+        if (h > top[s] && h < standOff) top[s] = h;
       }
     }
     const reach = new Float32Array(vertexCount).fill(-1);
@@ -403,7 +411,7 @@ export function bindShells(inputs: ShellInput[], body: BodySurface, under: Shell
         offsets[v * 3 + 2] = oz;
         // What this garment covers, for the layers over it (not a brim or a flap standing off the body).
         const hh = Math.max(h, held ? floor : h);
-        if (held && hh < 0.05) for (let k = 0; k < 3; k++) if (weights[v * 3 + k] > 0.2) reach[refs[v * 3 + k]] = Math.max(reach[refs[v * 3 + k]], hh);
+        if (held && hh < standOff) for (let k = 0; k < 3; k++) if (weights[v * 3 + k] > 0.2) reach[refs[v * 3 + k]] = Math.max(reach[refs[v * 3 + k]], hh);
       }
       out.push({ name: g.name, refs, weights, offsets, joints: g.joints, skinWeights: g.skinWeights, positions: g.positions, rest: g.rest, hold: g.hold ?? null });
       inputOf.push(g);
@@ -420,7 +428,7 @@ export function bindShells(inputs: ShellInput[], body: BodySurface, under: Shell
     }
     for (let v = 0; v < vertexCount; v++) if (cur[v] > top[v]) top[v] = cur[v];
   }
-  if (options.capInner) capInner(out, inputOf, body, layerGap);
+  if (options.capInner) capInner(out, inputOf, body, layerGap, standOff + 0.03);
   return out;
 }
 
@@ -429,7 +437,7 @@ export function bindShells(inputs: ShellInput[], body: BodySurface, under: Shell
  * past a layer over it (a waistband, a buckle, a pleat further out than lifting could clear) is pulled in under it.
  * Only where the outer layer covers that body spot all round (its anchors there and on every neighbour).
  */
-function capInner(out: ShellGarment[], inputs: ShellInput[], body: BodySurface, layerGap: number): void {
+function capInner(out: ShellGarment[], inputs: ShellInput[], body: BodySurface, layerGap: number, standOff: number): void {
   const { normals: BN, vertexCount, neighbours } = body;
   // Per base vertex: the lowest height of the layers done so far over it (Infinity: none).
   const low = new Float32Array(vertexCount).fill(Infinity);
@@ -469,7 +477,7 @@ function capInner(out: ShellGarment[], inputs: ShellInput[], body: BodySurface, 
         if (input.weld && input.weld[v] !== v) continue;
         const h = heightOf(s, v, n);
         // This layer's own heights, for the layers under it (held parts near the body only).
-        const held = (!s.hold || s.hold[v] > 0.5) && !(input.tucked && input.tucked[v]) && h > -0.05 && h < 0.08;
+        const held = (!s.hold || s.hold[v] > 0.5) && !(input.tucked && input.tucked[v]) && h > -0.05 && h < standOff;
         let c = Infinity;
         for (let k = 0; k < 3; k++) if (s.weights[v * 3 + k] > 0.05) c = Math.min(c, cap[s.refs[v * 3 + k]]);
         let hn = h;
@@ -488,6 +496,94 @@ function capInner(out: ShellGarment[], inputs: ShellInput[], body: BodySurface, 
     }
     j = first - 1;
   }
+}
+
+/**
+ * Loose cloth (the parts of skirts, robes and coat tails the shells leave partly or wholly to their own skinning:
+ * hold < 1) is not layered by the shells. Where such a point of an inner garment, as drawn at rest (`positions` after
+ * posing the shells unmoved), stands out past an opaque outer garment, it is pulled in under it, along its own normal,
+ * `gap` past it, by moving its `rest` (the share it keeps of its own skinning); loose parts swing with the legs alike,
+ * so the order holds near rest. Only where the outer surface met lies over the same spot of the body (within `rings`
+ * rings of the point's anchors) and faces the same way. Returns how many points moved.
+ */
+export function tuckLoose(
+  layers: { shell: ShellGarment; order: number; indices: ArrayLike<number>; weld: Uint32Array | null; seeThrough?: boolean }[],
+  neighbours: { start: Uint32Array; list: Uint32Array },
+  gap = 0.003,
+  reach = 0.08,
+  rings = 8,
+): number {
+  const sorted = [...layers].sort((a, b) => b.order - a.order);
+  let moved = 0;
+  const seen = new Map<number, number>();
+  let stamp = 0;
+  const near = (a: number, b: number): boolean => {
+    if (a === b) return true;
+    stamp++;
+    let front = [a];
+    seen.set(a, stamp);
+    for (let r = 0; r < rings; r++) {
+      const next: number[] = [];
+      for (const v of front)
+        for (let k = neighbours.start[v]; k < neighbours.start[v + 1]; k++) {
+          const u = neighbours.list[k];
+          if (u === b) return true;
+          if (seen.get(u) !== stamp) (seen.set(u, stamp), next.push(u));
+        }
+      front = next;
+    }
+    return false;
+  };
+  for (let i = 1; i < sorted.length; i++) {
+    const inner = sorted[i];
+    const hold = inner.shell.hold;
+    if (!hold) continue;
+    const outers = sorted.slice(0, i).filter((o) => o.order > inner.order && !o.seeThrough);
+    if (!outers.length) continue;
+    // Per triangle of the grid: its outer layer and first vertex (for the anchor check).
+    const owner: { shell: ShellGarment; indices: ArrayLike<number> }[] = [];
+    const grid = new TriangleGrid(outers.map((o) => ((owner.push(o), { positions: o.shell.positions, indices: o.indices }))));
+    const firstTri: number[] = [];
+    let t0 = 0;
+    for (const o of outers) (firstTri.push(t0), (t0 += o.indices.length / 3));
+    const rest = inner.shell.rest, drawn = inner.shell.positions, refs = inner.shell.refs;
+    const n = rest.length / 3;
+    const N = surfaceNormals(drawn, inner.indices, n, inner.weld);
+    for (let v = 0; v < n; v++) {
+      // Held points are layered by the shells; nearly held ones would need a long move of their rest.
+      if (hold[v] >= 0.9 || (inner.weld && inner.weld[v] !== v)) continue;
+      const nx = N[v * 3], ny = N[v * 3 + 1], nz = N[v * 3 + 2];
+      if (!nx && !ny && !nz) continue;
+      const px = drawn[v * 3], py = drawn[v * 3 + 1], pz = drawn[v * 3 + 2];
+      const d = grid.ray(px, py, pz, -nx, -ny, -nz, reach);
+      if (d < 0.0005) continue;
+      const t = grid.hit;
+      const f = grid.normal(t);
+      if (f[0] * nx + f[1] * ny + f[2] * nz < 0.5) continue;
+      let k = outers.length - 1;
+      while (firstTri[k] > t) k--;
+      const o = owner[k];
+      const ov = o.indices[(t - firstTri[k]) * 3];
+      const oa = o.shell.refs[ov * 3];
+      if (!near(refs[v * 3], oa)) continue;
+      // Drawn = rest + (shell - rest) * hold: moving the rest by x moves the drawn point by x * (1 - hold).
+      const by = (d + gap) / (1 - hold[v]);
+      rest[v * 3] -= nx * by;
+      rest[v * 3 + 1] -= ny * by;
+      rest[v * 3 + 2] -= nz * by;
+      const back = d + gap;
+      drawn[v * 3] -= nx * back;
+      drawn[v * 3 + 1] -= ny * back;
+      drawn[v * 3 + 2] -= nz * back;
+      moved++;
+    }
+    if (inner.weld)
+      for (let v = 0; v < n; v++) {
+        const w = inner.weld[v];
+        if (w !== v) for (let e = 0; e < 3; e++) (rest[v * 3 + e] = rest[w * 3 + e]), (drawn[v * 3 + e] = drawn[w * 3 + e]);
+      }
+  }
+  return moved;
 }
 
 /**

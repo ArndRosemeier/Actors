@@ -5,7 +5,7 @@
 // ?base=<url of a served PrivateAssets metahuman/ folder> (e.g. `npx http-server <PrivateAssets>/metahuman --cors -p 8090`).
 import { STAND_INS, arrow } from "./standins";
 import { ActorRuntime, ClipLibraryClips } from "@actors/core";
-import { CharacterStage } from "@actors/generator";
+import { CharacterStage, OUTFITS, outfitGarments } from "@actors/generator";
 import { type PartsConfig, RACES, RACE_IDS, type RaceId, type RaceSettings, buildParts, metaHumanRace, randomMetaHumanRaceLook } from "@actors/human";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { type HoldOptions, METAHUMAN_PUPILS, MetaHuman, MetaHumanSet, readGripMarks, type MetaHumanHair, type MetaHumanHairKind, type MetaHumanPupil, type MetaHumanSpec, SKIN_PATTERNS, type SkinPatternId, hairFromColour } from "@actors/three";
@@ -246,9 +246,27 @@ async function start(baseUrl: string): Promise<void> {
       };
     });
     const wardrobe = panel.querySelector<HTMLSelectElement>("[data-wardrobe]");
+    const wardrobeOutfit = panel.querySelector<HTMLSelectElement>("[data-wardrobe-outfit]");
     if (wardrobe && runtime)
       wardrobe.onchange = () => {
-        const names = [...wardrobe.selectedOptions].map((o) => o.value);
+        // layers in the order they were put on: what is worn keeps its place, new picks go on top
+        const picked = [...wardrobe.selectedOptions].map((o) => o.value);
+        const names = [...(mh?.garments ?? []).filter((g) => picked.includes(g)), ...picked.filter((g) => !mh?.garments.includes(g))];
+        dress(names);
+      };
+    if (wardrobe && wardrobeOutfit)
+      wardrobeOutfit.onchange = () => {
+        const preset = OUTFITS.find((o) => o.id === wardrobeOutfit.value);
+        if (!preset || !mh) return;
+        const woman = (mh.body["Masculine/Feminine"] ?? 0) > 0;
+        const have = new Set([...wardrobe.options].map((o) => o.value));
+        const names = outfitGarments(preset, { gender: woman ? 0 : 1 }).filter((g) => have.has(g));
+        for (const o of wardrobe.options) o.selected = names.includes(o.value);
+        dress(names);
+      };
+    function dress(names: string[]) {
+      if (!runtime) return;
+      {
         if (names.length && outfit) {
           outfit = false;
           mh?.setOutfit(false);
@@ -257,7 +275,8 @@ async function start(baseUrl: string): Promise<void> {
         }
         status("dressing...");
         void mh?.wear(runtime, names).then(() => status(""));
-      };
+      }
+    }
     const skinSel = panel.querySelector<HTMLSelectElement>("[data-skin]");
     if (skinSel) skinSel.onchange = () => void mh?.setSkin({ texture: skinSel.value });
     for (const el of panel.querySelectorAll<HTMLInputElement>("[data-skin-tone]"))
@@ -408,7 +427,11 @@ async function start(baseUrl: string): Promise<void> {
     if (!mh || !runtime) return "";
     const garments = runtime.manifest.meshes.filter((m) => m.role === "garment").map((m) => m.name).sort();
     const worn = new Set(mh.garments);
-    return `<h2>Actors wardrobe</h2><select multiple size="7" data-wardrobe style="width:100%">${garments
+    const have = new Set(garments);
+    const outfits = OUTFITS.filter((o) => o.garments.length > 1 && o.garments.every((g) => have.has(g)));
+    return `<h2>Actors wardrobe</h2><label><span>Outfit</span><select data-wardrobe-outfit><option value="">(pick one, or garments below)</option>${outfits
+      .map((o) => `<option value="${esc(o.id)}" title="${esc(o.description ?? "")}">${esc(o.label)}</option>`)
+      .join("")}</select><span></span></label><select multiple size="7" data-wardrobe style="width:100%">${garments
       .map((g) => `<option ${worn.has(g) ? "selected" : ""}>${esc(g)}</option>`)
       .join("")}</select>`;
   }

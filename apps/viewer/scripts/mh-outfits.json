@@ -1,0 +1,226 @@
+{
+ "solvane-cloth": [
+  "briefs",
+  "med-hose",
+  "ankle-boots",
+  "wizard-robe",
+  "med-belt",
+  "med-mantle",
+  "monk-hood"
+ ],
+ "solvane-leather": [
+  "briefs",
+  "med-hose",
+  "leather-boots",
+  "med-tunic",
+  "med-jerkin",
+  "med-belt",
+  "med-pauldrons",
+  "med-vambraces",
+  "gauntlet-gloves",
+  "leather-helmet"
+ ],
+ "solvane-chain": [
+  "briefs",
+  "med-hose",
+  "leather-boots",
+  "med-gambeson",
+  "med-hauberk",
+  "med-belt",
+  "med-pauldrons",
+  "med-vambraces",
+  "gauntlet-gloves",
+  "med-coif"
+ ],
+ "solvane-plate": [
+  "briefs",
+  "med-greaves",
+  "leather-boots",
+  "med-gambeson",
+  "med-hauberk",
+  "med-cuirass",
+  "med-belt",
+  "med-pauldrons",
+  "med-vambraces",
+  "gauntlet-gloves",
+  "knight-helmet"
+ ],
+ "solvane-base": [
+  "briefs",
+  "med-tunic",
+  "med-hose",
+  "medieval-boots"
+ ],
+ "med-peasant": [
+  "briefs",
+  "med-tunic",
+  "med-hose",
+  "med-belt",
+  "medieval-boots"
+ ],
+ "peasant": [
+  "briefs",
+  "laced-chemise",
+  "gored-skirt",
+  "med-belt",
+  "medieval-boots"
+ ],
+ "med-traveller": [
+  "briefs",
+  "med-tunic",
+  "med-hose",
+  "med-jerkin",
+  "med-belt",
+  "hood-down",
+  "leather-boots",
+  "bra"
+ ],
+ "med-archer": [
+  "briefs",
+  "med-tunic",
+  "med-hose",
+  "med-gambeson",
+  "med-belt",
+  "monk-hood",
+  "medieval-boots",
+  "bra"
+ ],
+ "med-man-at-arms": [
+  "briefs",
+  "med-hose",
+  "med-gambeson",
+  "med-hauberk",
+  "med-coif",
+  "med-tabard",
+  "med-belt",
+  "gauntlet-gloves",
+  "leather-boots",
+  "bra"
+ ],
+ "knight": [
+  "briefs",
+  "med-hose",
+  "med-gambeson",
+  "med-hauberk",
+  "med-coif",
+  "med-surcoat",
+  "med-belt",
+  "med-greaves",
+  "gauntlet-gloves",
+  "leather-boots",
+  "knight-helmet",
+  "bra"
+ ],
+ "med-plate-knight": [
+  "briefs",
+  "med-hose",
+  "med-gambeson",
+  "med-hauberk",
+  "med-cuirass",
+  "med-pauldrons",
+  "med-vambraces",
+  "med-greaves",
+  "med-belt",
+  "gauntlet-gloves",
+  "leather-boots",
+  "bra"
+ ],
+ "med-noble": [
+  "briefs",
+  "embroidered-tunic",
+  "med-hose",
+  "med-belt",
+  "med-mantle",
+  "riding-boots"
+ ],
+ "med-lady": [
+  "briefs",
+  "long-gown",
+  "med-mantle",
+  "pointed-shoes"
+ ],
+ "med-merchant": [
+  "briefs",
+  "med-long-tunic",
+  "med-belt",
+  "buckled-shoes",
+  "bra"
+ ],
+ "med-nun": [
+  "briefs",
+  "square-neck-gown",
+  "veil",
+  "pointed-shoes"
+ ],
+ "med-plague-doctor": [
+  "briefs",
+  "med-long-tunic",
+  "open-coat",
+  "plague-mask",
+  "wide-brim-hat",
+  "gloves-short",
+  "leather-boots",
+  "bra"
+ ],
+ "monk": [
+  "briefs",
+  "monk-robe",
+  "monk-hood"
+ ],
+ "viking": [
+  "briefs",
+  "viking-tunic",
+  "viking-pants",
+  "viking-boots"
+ ],
+ "warlord": [
+  "briefs",
+  "viking-tunic",
+  "viking-pants",
+  "viking-boots",
+  "gauntlet-gloves",
+  "dark-horned-helmet"
+ ],
+ "wizard": [
+  "briefs",
+  "wizard-robe",
+  "wizard-hat",
+  "cloth-shoes"
+ ],
+ "witch": [
+  "briefs",
+  "medieval-dress",
+  "witch-hat",
+  "cuffed-boots"
+ ],
+ "elven-gown": [
+  "briefs",
+  "elven-gown",
+  "ballet-flats"
+ ],
+ "priestess": [
+  "briefs",
+  "priestess-robe",
+  "cloth-shoes"
+ ],
+ "medieval": [
+  "briefs",
+  "medieval-dress",
+  "cloth-shoes"
+ ],
+ "ranger": [
+  "briefs",
+  "longsleeve",
+  "wool-pants",
+  "pirate-boots",
+  "monk-hood",
+  "gloves-short",
+  "bra"
+ ],
+ "hoplite": [
+  "briefs",
+  "tunic",
+  "cloth-shoes",
+  "corinthian-helmet"
+ ]
+}

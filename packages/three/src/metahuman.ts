@@ -14,8 +14,8 @@ import { type ActorRuntime, type Clip, type PartMesh, type FittedSkeleton, type 
 import { clothLayerDepths, createClothMaterial, setClothLayerDepth } from "./materials";
 import { createPartGeometry, createPartMaterial } from "./parts";
 import { MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders";
-import { RayTargets, TriangleGrid, coveredVertices } from "./coverage";
-import { type ShellCache, type ShellGarment, type ShellInput, type ShellUnder, type VertexAffine, bindShells, bodySurface, boneDualQuats, boundAffine, dqsAffine, jointAffines, lbsAffine, legHold, legShare, poseShells, seamWeld, vertexNeighbours } from "./shells";
+import { RayTargets, TriangleGrid, coveredVertices, surfaceNormals } from "./coverage";
+import { type ShellCache, type ShellGarment, type ShellInput, type ShellUnder, type VertexAffine, bindShells, bodySurface, boneDualQuats, boundAffine, dqsAffine, jointAffines, lbsAffine, legHold, legShare, poseShells, seamWeld, tuckLoose, vertexNeighbours } from "./shells";
 import { garmentLayer } from "./layers";
 import { GLSL_NOISE, GLSL_PATTERN, SKIN_PATTERNS, type SkinPatternId } from "./racepatterns";
 import { type EarFrame, type MetaHumanRace, type RaceRegion, type RegionFrame, RaceMap, earFrame, earTip, raceShapes, regionEdit, regionFrames } from "./metahumanRace";
@@ -887,6 +887,8 @@ export class MetaHuman {
   private readonly outfitMeshes: THREE.SkinnedMesh[] = [];
   private outfitOn = true;
   private bodyIndex?: Uint32Array | Uint16Array;
+  /** Per body vertex: 1 where opaque worn garments cover the skin all round (not drawn; found when the shells bind). */
+  private skinCovered?: Uint8Array;
   /** Leg capsules that skirt-like garments are pushed out of (model space, updated every frame). */
   private readonly colliders = createColliderUniforms();
   private readonly worn = new Map<string, Worn>();
@@ -1084,11 +1086,12 @@ export class MetaHuman {
     const hidden = new Set<number>();
     for (const { data } of this.worn.values()) for (const v of data.hidesBaseVertices ?? []) hidden.add(v);
     let index: Uint32Array | Uint16Array = this.bodyIndex;
-    if (hidden.size && this.wearing && !outfit) {
+    const skin = this.worn.size ? this.skinCovered : undefined;
+    if ((hidden.size || skin) && this.wearing && !outfit) {
       const inv = this.wearing.map.inverse;
       const geo = this.deformables.find((d) => d.mesh === this.bodyMesh)?.geo;
       if (geo) {
-        const hid = (i: number) => hidden.has(inv[geo[i]]);
+        const hid = (i: number) => hidden.has(inv[geo[i]]) || !!skin?.[i];
         const keep: number[] = [];
         for (let t = 0; t < index.length; t += 3) if (!(hid(index[t]) && hid(index[t + 1]) && hid(index[t + 2]))) keep.push(index[t], index[t + 1], index[t + 2]);
         index = Uint32Array.from(keep);
@@ -1774,6 +1777,8 @@ export class MetaHuman {
       this.skeletons.splice(this.skeletons.indexOf(w.mesh.skeleton), 1);
       this.jointBuffers.delete(w.mesh.skeleton);
       this.worn.delete(name);
+      // The shells name the garments they hold: bind again (a frame drawn while the new ones load must not pose them).
+      this.shellBound = null;
     }
     const want = names.filter((n) => !this.worn.has(n));
     await runtime.loadMeshes(want.filter((n) => !runtime.isLoaded(n) && runtime.manifest.meshes.find((m) => m.name === n)?.blob));
@@ -1786,6 +1791,10 @@ export class MetaHuman {
       this.skeletons.push(mesh.skeleton);
       this.worn.set(data.def.name, { data, mesh });
     }
+    // Layers in the order asked for (garments kept from before keep their place in it, not the one they were put on in).
+    const order = [...this.worn].sort((a, b) => names.indexOf(a[0]) - names.indexOf(b[0]));
+    this.worn.clear();
+    for (const [n, w] of order) this.worn.set(n, w);
     if (!this.anchors) {
       this.anchors = new THREE.Skeleton(map.joints.map((j) => this.bones.get(j) ?? this.bones.get("pelvis")!));
       this.skeletons.push(this.anchors);
@@ -1810,6 +1819,21 @@ export class MetaHuman {
     if (!on) this.restoreShells();
   }
 
+  /**
+   * Whether skin that opaque worn garments cover all round is left undrawn (default on; with the shells only), so a
+   * limb that comes through a garment in a pose shows the garment behind it, never bare skin.
+   */
+  get garmentSkinCover(): boolean {
+    return this.skinCoverOn;
+  }
+  set garmentSkinCover(on: boolean) {
+    if (on === this.skinCoverOn) return;
+    this.skinCoverOn = on;
+    this.shellBound = null;
+    if (!on && this.skinCovered) ((this.skinCovered = undefined), this.cover());
+  }
+  private skinCoverOn = true;
+
   /** Back to the fitted positions (the shells bind again before the next pose). */
   private restoreShells(): void {
     for (const [name, { mesh }] of this.worn) {
@@ -1827,6 +1851,7 @@ export class MetaHuman {
       setClothLayerDepth(mesh.material as THREE.Material, 0);
     }
     this.shellBound = null;
+    if (this.skinCovered) ((this.skinCovered = undefined), this.cover());
   }
 
   /** The pack's base body triangles (base vertex indices) and vertex neighbours. */
@@ -1889,13 +1914,26 @@ export class MetaHuman {
     // Normals as the pack's own (core computeNormals over every base mesh, so the helper geometry has them too).
     const normals = computeNormals(base, map.count, runtime.meshes.filter((m) => m.def.source.kind === "base" && !m.stencil));
     // Without the pack's rest-pose layer fit, garments start further inside each other here: lift further, space wider.
-    const bound = bindShells(inputs, bodySurface(base, normals, map.count, topo.triangles, topo.neighbours), under, { layerGap: 0.004, maxLift: 0.06, toSkin: this.shellToSkin, reachRings: this.shellReach, capInner: this.shellCap });
+    const bound = bindShells(inputs, bodySurface(base, normals, map.count, topo.triangles, topo.neighbours), under, { layerGap: 0.004, maxLift: 0.06, toSkin: this.shellToSkin, reachRings: this.shellReach, capInner: this.shellCap, standOff: 0.1 });
     // Loose garments: the parts held to the body are neither swung nor pushed by the leg colliders.
     for (const s of bound) {
       const held = s.hold && (this.worn.get(s.name)!.mesh.geometry.getAttribute("clothHeld") as THREE.BufferAttribute);
       if (held) ((held.array as Float32Array).set(s.hold!), (held.needsUpdate = true));
     }
     this.shellCache = {};
+    // Loose skirt parts of inner garments under outer ones, at rest (the shells layer only the held parts): found on
+    // the shells as drawn at rest, posed with nothing moved.
+    const still: VertexAffine = (_j, _w, _at, out) => out.set([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+    poseShells(bound, still, base, map.skinJoints, map.skinWeights, map.count, {}, () => still);
+    const seeThrough = (d: MeshData) => !!d.def.tags?.some((t) => t === "sheer" || t === "cutouts" || t === "fabric:lace" || t === "solid");
+    tuckLoose(
+      bound.map((s) => {
+        const input = inputs.find((i) => i.name === s.name)!;
+        const { data } = this.worn.get(s.name)!;
+        return { shell: s, order: input.order, indices: data.indices, weld: input.weld, seeThrough: seeThrough(data) };
+      }),
+      topo.neighbours,
+    );
     this.cutCovered(bound, base, map);
     return bound;
   }
@@ -1943,6 +1981,57 @@ export class MetaHuman {
       }
       if (mesh.geometry.index?.array !== indices) mesh.geometry.setIndex(new THREE.BufferAttribute(indices, 1));
     }
+    this.coverSkin(layers.filter((l) => !seeThrough(l.data)).map(gridOf), layers.filter((l) => !seeThrough(l.data)).map((l) => l.data), map);
+  }
+
+  /**
+   * Skin that opaque garments cover all round is not drawn (as ThreeActor's): a limb or a hip that comes through a
+   * garment in a pose then shows the garment behind it, never bare skin. Found on the rest shells, only near the
+   * garments' anchors (their base vertices, three rings wider), and kept until the shells bind again.
+   */
+  private coverSkin(grids: TriangleGrid[], datas: MeshData[], map: MakeHumanMap): void {
+    const def = this.deformables.find((d) => d.mesh === this.bodyMesh);
+    const topo = this.wearing && this.topology(this.wearing.runtime);
+    this.skinCovered = undefined;
+    if (!def || !topo || !grids.length || !this.skinCoverOn) return void this.cover();
+    const near = this.anchorsOf(datas, map.count, 3);
+    if (!near) return void this.cover();
+    const g = this.bodyMesh.geometry;
+    const local = g.getAttribute("position").array as Float32Array;
+    const n = local.length / 3;
+    const positions = new Float32Array(n * 3);
+    const v = new THREE.Vector3();
+    for (let i = 0; i < n; i++) v.fromArray(local, i * 3).applyMatrix4(def.toModel).toArray(positions, i * 3);
+    const only = new Uint8Array(n);
+    for (let i = 0; i < n; i++) only[i] = near[map.inverse[def.geo[i]]];
+    const index = this.bodyIndex ?? (g.index!.array as Uint32Array);
+    const covered = coveredVertices(positions, index, n, new RayTargets(grids), def.weld, only);
+    this.skinCovered = covered.some((c) => c) ? covered : undefined;
+    this.cover();
+  }
+
+  /** The MakeHuman base vertices the garments hang on (their proxy refs, weight 0.1 or more), grown by `rings`. */
+  private anchorsOf(datas: MeshData[], count: number, rings: number): Uint8Array | undefined {
+    const topo = this.wearing && this.topology(this.wearing.runtime);
+    if (!topo) return undefined;
+    let near = new Uint8Array(count);
+    for (const d of datas) {
+      const binding = this.bindingOf(d);
+      if (!binding) continue;
+      for (let i = 0; i < binding.refs.length; i++) if (binding.weights[i] >= 0.1) near[binding.refs[i]] = 1;
+    }
+    const nb = topo.neighbours;
+    for (let r = 0; r < rings; r++) {
+      const next = near.slice();
+      for (let v = 0; v < count; v++) if (near[v]) for (let k = nb.start[v]; k < nb.start[v + 1]; k++) next[nb.list[k]] = 1;
+      near = next;
+    }
+    return near;
+  }
+
+  private bindingOf(d: MeshData) {
+    const src = d.def.source;
+    return src.kind === "proxy" ? this.wearing?.runtime.proxies.get(src.proxy) : undefined;
   }
 
   /** Each frame: the worn garments over the posed body (see garmentShells). */
@@ -2006,12 +2095,26 @@ export class MetaHuman {
     return P;
   }
 
-  /** Per render vertex of a garment: its source vertex positions (proxy fitted on `base`, or base vertices). */
+  /**
+   * Per render vertex of a garment: its source vertex positions (proxy fitted on `base`, or base vertices), pushed out
+   * by the garment's thickness (`inflate`, as ThreeActor: a gambeson 14 mm, mail 24 mm, a surcoat over both 26 mm)
+   * along a smoothed normal field, seams as one.
+   */
   private garmentPositions(runtime: ActorRuntime, data: MeshData, base: Float32Array): Float32Array {
     const src = data.def.source;
     const from = src.kind === "proxy" ? fitProxy(runtime.proxies.get(src.proxy)!, base) : base;
-    const out = new Float32Array(data.map.length * 3);
-    for (let i = 0; i < data.map.length; i++) out.set(from.subarray(data.map[i] * 3, data.map[i] * 3 + 3), i * 3);
+    const n = data.map.length;
+    const out = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) out.set(from.subarray(data.map[i] * 3, data.map[i] * 3 + 3), i * 3);
+    const inflate = data.def.inflate ?? 0;
+    if (inflate <= 0 || data.def.role !== "garment") return out;
+    let topo = INFLATE_TOPOLOGY.get(data);
+    if (!topo) {
+      const weld = seamWeld(Uint32Array.from({ length: n }, (_, i) => i), out);
+      INFLATE_TOPOLOGY.set(data, (topo = { weld, neighbours: vertexNeighbours(n, Uint32Array.from(data.indices, (i) => (weld ? weld[i] : i))) }));
+    }
+    const push = smoothNormals(surfaceNormals(out, data.indices, n, topo.weld), topo.neighbours, n, topo.weld, Math.min(16, Math.round(inflate / 0.002)));
+    for (let i = 0; i < n * 3; i++) out[i] += push[i] * inflate;
     return out;
   }
 
@@ -2761,4 +2864,32 @@ function mat3FromQuat(q: Quat): Float64Array {
     2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w),
     2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y),
   ]);
+}
+
+/** Per garment (its mesh data): seams and neighbours of its render vertices, for pushing it out by its thickness. */
+const INFLATE_TOPOLOGY = new WeakMap<MeshData, { weld: Uint32Array | null; neighbours: { start: Uint32Array; list: Uint32Array } }>();
+
+/**
+ * Unit normals averaged with their neighbours (`nb`, over welded vertices) `iterations` times, seam copies as one:
+ * a field to push a wrinkled garment out along without folding its creases inside out.
+ */
+function smoothNormals(normals: Float32Array, nb: { start: Uint32Array; list: Uint32Array }, count: number, weld: Uint32Array | null, iterations: number): Float32Array {
+  const rep = (i: number) => (weld ? weld[i] : i);
+  let cur = Float32Array.from(normals);
+  for (let it = 0; it < iterations; it++) {
+    const next = new Float32Array(count * 3);
+    for (let v = 0; v < count; v++) {
+      if (rep(v) !== v) continue;
+      let x = cur[v * 3], y = cur[v * 3 + 1], z = cur[v * 3 + 2];
+      for (let k = nb.start[v]; k < nb.start[v + 1]; k++) {
+        const u = nb.list[k] * 3;
+        (x += cur[u]), (y += cur[u + 1]), (z += cur[u + 2]);
+      }
+      const l = Math.hypot(x, y, z) || 1;
+      (next[v * 3] = x / l), (next[v * 3 + 1] = y / l), (next[v * 3 + 2] = z / l);
+    }
+    for (let v = 0; v < count; v++) if (rep(v) !== v) next.set(next.subarray(rep(v) * 3, rep(v) * 3 + 3), v * 3);
+    cur = next;
+  }
+  return cur;
 }

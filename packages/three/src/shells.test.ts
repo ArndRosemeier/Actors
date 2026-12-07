@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GAP, LAYER_GAP, type ShellInput, type VertexAffine, bindShells, bodySurface, boundAffine, poseShells, vertexNeighbours } from "./shells";
+import { GAP, LAYER_GAP, type ShellGarment, type ShellInput, type VertexAffine, bindShells, bodySurface, boundAffine, poseShells, tuckLoose, vertexNeighbours } from "./shells";
 
 /** A flat body: a 3×3 grid in the XZ plane (normal +Y), plus one helper vertex with no triangles under its middle. */
 function flatBody() {
@@ -73,5 +73,22 @@ describe("garment shells", () => {
     const out = new Float64Array(12);
     boundAffine(shift, bind, inverse)([0], [1], 0, out);
     expect(Array.from(out)).toEqual([1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0]);
+  });
+
+  it("pulls loose cloth of an inner garment that stands out past an outer one back under it", () => {
+    const body = flatBody();
+    // A square panel (two triangles, normal +Y) at height y, bound to body vertex 4; hold 0 = loose.
+    const panel = (name: string, y: number, hold: number): ShellGarment => {
+      const p = Float32Array.from([0.3, y, 0.3, 0.7, y, 0.3, 0.3, y, 0.7, 0.7, y, 0.7]);
+      return { name, refs: new Uint32Array(12).fill(4), weights: Float32Array.from({ length: 12 }, (_, i) => (i % 3 ? 0 : 1)), offsets: new Float32Array(12), joints: new Uint16Array(16), skinWeights: new Float32Array(16), positions: Float32Array.from(p), rest: Float32Array.from(p), hold: new Float32Array(4).fill(hold) };
+    };
+    const quad = Uint32Array.from([0, 2, 1, 1, 2, 3]);
+    const inner = panel("skirt", 0.05, 0), outer = panel("coat", 0.04, 1);
+    const moved = tuckLoose([{ shell: inner, order: 2, indices: quad, weld: null }, { shell: outer, order: 3, indices: quad, weld: null }], body.neighbours, 0.003);
+    expect(moved).toBe(4);
+    for (let v = 0; v < 4; v++) expect(inner.positions[v * 3 + 1]).toBeCloseTo(0.037, 4);
+    // Held cloth is the shells' to layer: left alone.
+    const held = panel("tunic", 0.05, 1);
+    expect(tuckLoose([{ shell: held, order: 2, indices: quad, weld: null }, { shell: panel("coat", 0.04, 1), order: 3, indices: quad, weld: null }], body.neighbours)).toBe(0);
   });
 });
