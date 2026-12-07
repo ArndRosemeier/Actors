@@ -395,13 +395,13 @@ function gameRig(mh: MetaHuman, keep: (name: string) => boolean): GameRig {
  * stay): points in model space, skin moved onto the kept joints (four strongest), one material group per source
  * material. A plain mesh under a bone (hair cards) follows that bone.
  */
-function mergedMesh(rig: GameRig, sources: { mesh: THREE.Mesh; index?: ArrayLike<number> }[], name: string): THREE.SkinnedMesh {
+function mergedMesh(rig: GameRig, sources: { mesh: THREE.Mesh; index?: ArrayLike<number> }[], name: string, extra?: ExtraMorphs): THREE.SkinnedMesh {
   const pos: number[] = [], nor: number[] = [], uv: number[] = [], ji: number[] = [], jw: number[] = [], idx: number[] = [];
   const materials: THREE.Material[] = [];
   const groups: [number, number, number][] = [];
   const v = new THREE.Vector3();
   // morph targets (facial expressions) of any source, by name; sources without one add zeros
-  const morphNames = [...new Set(sources.flatMap(({ mesh }) => Object.keys(mesh.morphTargetDictionary ?? {})))];
+  const morphNames = [...new Set(sources.flatMap(({ mesh }) => [...Object.keys(mesh.morphTargetDictionary ?? {}), ...(extra?.get(mesh)?.keys() ?? [])]))];
   const morphs = morphNames.map(() => [] as number[]);
   for (const { mesh, index } of sources) {
     const g = mesh.geometry;
@@ -413,6 +413,11 @@ function mergedMesh(rig: GameRig, sources: { mesh: THREE.Mesh; index?: ArrayLike
       const at = mesh.morphTargetDictionary?.[name];
       const D = at === undefined ? undefined : g.morphAttributes.position?.[at];
       const n = g.getAttribute("position").count;
+      const E = extra?.get(mesh)?.get(name); // already in model space
+      if (E) {
+        for (let i = 0; i < n * 3; i++) morphs[k].push(E[i]);
+        return;
+      }
       for (let i = 0; i < n; i++) {
         if (D) v.fromBufferAttribute(D, i).applyMatrix3(dm);
         else v.set(0, 0, 0);
@@ -479,6 +484,338 @@ function mergedMesh(rig: GameRig, sources: { mesh: THREE.Mesh; index?: ArrayLike
   return out;
 }
 
+/** Morph targets to add to meshes, by name: model-space deltas, xyz per vertex. */
+type ExtraMorphs = Map<THREE.Mesh, Map<string, Float32Array>>;
+
+/** Prefix of the face slider morph targets ("face:nose.size"). */
+export const FACE_MORPH_PREFIX = "face:";
+
+/**
+ * The simple face sliders (MetaHumanSet.simpleSliders) as morph targets: for each, the character shaped with that
+ * slider one step up (through its people's shape, MetaHuman.setRace) minus the character as it is, for every mesh
+ * `collect` returns (in model space). The face is put back afterwards. Parts are made again by a reshape, so the
+ * deltas are matched to the meshes by their order in `collect` (same order, same vertex counts).
+ */
+function faceSliderMorphs(mh: MetaHuman, rig: GameRig, collect: () => THREE.Mesh[]): { names: string[]; morphs: (list: THREE.Mesh[]) => ExtraMorphs } {
+  const sliders = mh.set.simpleSliders.map((s) => s.name);
+  const v = new THREE.Vector3();
+  const capture = (): Float32Array[] => {
+    mh.object.updateMatrixWorld(true);
+    return collect().map((mesh) => {
+      const P = mesh.geometry.getAttribute("position");
+      const m = rig.toModel.clone().multiply(mesh.matrixWorld);
+      const out = new Float32Array(P.count * 3);
+      for (let i = 0; i < P.count; i++) v.fromBufferAttribute(P, i).applyMatrix4(m).toArray(out, i * 3);
+      return out;
+    });
+  };
+  const face = { ...mh.face };
+  const now = mh.set.simpleValues(face);
+  const base = capture();
+  const deltas: Float32Array[][] = [];
+  try {
+    for (const name of sliders) {
+      mh.setFace(mh.set.withSimple(face, { [name]: (now[name] ?? 0) + 1 }));
+      const shaped = capture();
+      deltas.push(
+        base.map((b, k) => {
+          const d = new Float32Array(b.length);
+          const s = shaped[k];
+          if (!s || s.length !== b.length) return d;
+          for (let i = 0; i < b.length; i += 3) {
+            const x = s[i] - b[i], y = s[i + 1] - b[i + 1], z = s[i + 2] - b[i + 2];
+            if (Math.abs(x) + Math.abs(y) + Math.abs(z) < 2e-5) continue; // 0.02 mm: left out of the sparse target
+            d[i] = x;
+            d[i + 1] = y;
+            d[i + 2] = z;
+          }
+          return d;
+        }),
+      );
+    }
+  } finally {
+    mh.setFace(face);
+  }
+  return {
+    names: sliders.map((n) => FACE_MORPH_PREFIX + n),
+    morphs: (list) => {
+      const out: ExtraMorphs = new Map();
+      list.forEach((mesh, k) => {
+        const count = mesh.geometry.getAttribute("position").count * 3;
+        if (base[k]?.length !== count) return;
+        out.set(mesh, new Map(sliders.map((n, j) => [FACE_MORPH_PREFIX + n, deltas[j][k]])));
+      });
+      return out;
+    },
+  };
+}
+
+/** Pixels of a render target as a texture the exporter can write (sRGB bytes, rows as rendered). */
+function readTexture(renderer: THREE.WebGLRenderer, rt: THREE.WebGLRenderTarget, like: THREE.Texture): THREE.Texture {
+  const { width, height } = rt;
+  const px = new Uint8Array(width * height * 4);
+  renderer.readRenderTargetPixels(rt, 0, 0, width, height, px);
+  const t = new THREE.DataTexture(px, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.flipY = false;
+  t.wrapS = like.wrapS;
+  t.wrapT = like.wrapT;
+  t.repeat.copy(like.repeat);
+  t.offset.copy(like.offset);
+  return drawable(t);
+}
+
+/**
+ * A groom's card texture (coverage atlas: strand seed in red, shade in green, coverage in alpha; MetaHuman's hair
+ * material makes the colour in its shader) as a plain colour map: the strands' light and dark in grey (sRGB bytes)
+ * with the coverage as alpha, so the colour is the material's base colour factor alone (and a game recolours by it).
+ */
+function hairColourMap(map: THREE.Texture): THREE.Texture {
+  const img = map.image as { width: number; height: number };
+  const renderer = new THREE.WebGLRenderer({ antialias: false });
+  const rt = new THREE.WebGLRenderTarget(img.width, img.height, { depthBuffer: false });
+  const raw = map.clone();
+  raw.colorSpace = THREE.NoColorSpace;
+  raw.needsUpdate = true;
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { t: { value: raw } },
+    vertexShader: "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4( position.xy, 0.0, 1.0 ); }",
+    // the strand shade of hairMaterial (metahuman.ts) over its brightest, 1.35
+    fragmentShader: `uniform sampler2D t; varying vec2 vUv;
+      float enc( float c ) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow( c, 1.0 / 2.4 ) - 0.055; }
+      void main() {
+        vec4 h = texture2D( t, vUv );
+        float l = mix( 0.7, 1.35, h.r ) * mix( 0.75, 1.0, h.g ) / 1.35;
+        gl_FragColor = vec4( vec3( enc( l ) ), h.a );
+      }`,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+  quad.frustumCulled = false;
+  try {
+    renderer.setRenderTarget(rt);
+    renderer.render(quad, new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1));
+    return readTexture(renderer, rt, map);
+  } finally {
+    renderer.setRenderTarget(null);
+    mat.dispose();
+    raw.dispose();
+    quad.geometry.dispose();
+    rt.dispose();
+    renderer.dispose();
+    renderer.forceContextLoss();
+  }
+}
+
+/** A groom exported on its own (exportMetaHumanGrooms). */
+export interface GroomExport {
+  kind: "hair" | "eyebrows" | "beard" | "mustache";
+  /** The hair library groom (MetaHumanSet.hairLibrary). */
+  groom: string;
+  glb: ArrayBuffer;
+  /** The colour it was exported in (sRGB hex); the glb's base colour factor is `factor` (linear). */
+  colour: string;
+  /** Base colour factor for that colour: linear colour × 1.35 (the map is the strands' shade over its brightest). */
+  factor: [number, number, number];
+}
+
+/** Base colour factor for a hair colour on a groom from exportMetaHumanGrooms (sRGB hex in, linear rgb out). */
+export function hairColourFactor(hex: string): [number, number, number] {
+  const c = new THREE.Color(hex); // sRGB hex: Color keeps it linear
+  return [Math.min(1, c.r * 1.35), Math.min(1, c.g * 1.35), Math.min(1, c.b * 1.35)];
+}
+
+/** What goes out as grooms: the hair cards worn, and the people's hair made as a part (leaves, crest) as "hair". */
+function groomPieces(mh: MetaHuman): { kind: GroomExport["kind"]; groom: string; meshes: THREE.Mesh[] }[] {
+  const out = mh.groomMeshes;
+  for (const [name, mesh] of mh.parts) if (name === "leaves" || name === "crest") out.push({ kind: "hair", groom: name, meshes: [mesh] });
+  return out;
+}
+
+/**
+ * The scalp under scalp hair as a cap of its own (MetaHuman darkens the head's colour where hair cards root; the
+ * game swaps hair, so the head's texture can't carry it): the head's triangles under the hair (attribute hairCover,
+ * MetaHuman.updateScalp), 0.4 mm out, skinned like the head, with its expression morphs and, from `extra`, its face
+ * slider morphs; uv.x = the cover (0..1), for an alpha ramp.
+ */
+function scalpCap(mh: MetaHuman, rig: GameRig, extra?: ExtraMorphs): THREE.SkinnedMesh | undefined {
+  let head: THREE.SkinnedMesh | undefined;
+  mh.object.traverse((o) => {
+    const m = o as THREE.SkinnedMesh;
+    if (m.isSkinnedMesh && m.geometry.getAttribute("hairCover") && ([] as THREE.Material[]).concat(m.material)[0]?.name === "head") head = m;
+  });
+  if (!head) return undefined;
+  const g = head.geometry;
+  const C = g.getAttribute("hairCover");
+  const index = mh.exportParts().fullIndex(head) ?? g.index!.array;
+  const tris: number[] = [];
+  for (let t = 0; t < index.length; t += 3) if (Math.max(C.getX(index[t]), C.getX(index[t + 1]), C.getX(index[t + 2])) > 0.02) tris.push(index[t], index[t + 1], index[t + 2]);
+  if (!tris.length) return undefined;
+  const map = new Map<number, number>();
+  for (const v of tris) if (!map.has(v)) map.set(v, map.size);
+  const used = [...map.keys()];
+  const P = g.getAttribute("position"), N = g.getAttribute("normal"), SI = g.getAttribute("skinIndex"), SW = g.getAttribute("skinWeight");
+  head.updateMatrixWorld(true);
+  const scale = new THREE.Vector3().setFromMatrixScale(rig.toModel.clone().multiply(head.matrixWorld)).x || 1;
+  const out = (n: number) => new Float32Array(used.length * n);
+  const pos = out(3), nor = out(3), uv = out(2), sw = out(4), si = new Uint16Array(used.length * 4);
+  used.forEach((v, i) => {
+    for (let c = 0; c < 3; c++) {
+      nor[i * 3 + c] = N.getComponent(v, c);
+      pos[i * 3 + c] = P.getComponent(v, c) + nor[i * 3 + c] * (0.0004 / scale);
+    }
+    for (let c = 0; c < 4; c++) (si[i * 4 + c] = SI.getComponent(v, c)), (sw[i * 4 + c] = SW.getComponent(v, c));
+    uv[i * 2] = Math.min(1, C.getX(v));
+    uv[i * 2 + 1] = 0.5;
+  });
+  const cg = new THREE.BufferGeometry();
+  cg.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  cg.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+  cg.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  cg.setAttribute("skinIndex", new THREE.BufferAttribute(si, 4));
+  cg.setAttribute("skinWeight", new THREE.BufferAttribute(sw, 4));
+  cg.setIndex(tris.map((v) => map.get(v)!));
+  const D = g.morphAttributes.position;
+  if (D?.length) {
+    cg.morphAttributes.position = D.map((a) => {
+      const m = new Float32Array(used.length * 3);
+      used.forEach((v, i) => {
+        for (let c = 0; c < 3; c++) m[i * 3 + c] = a.getComponent(v, c);
+      });
+      return new THREE.BufferAttribute(m, 3);
+    });
+    cg.morphTargetsRelative = g.morphTargetsRelative;
+  }
+  const cap = new THREE.SkinnedMesh(cg, new THREE.MeshStandardMaterial());
+  if (D?.length) {
+    cap.updateMorphTargets();
+    cap.morphTargetDictionary = { ...head.morphTargetDictionary };
+  }
+  cap.bind(head.skeleton, head.bindMatrix);
+  cap.matrixAutoUpdate = false;
+  cap.matrixWorld.copy(head.matrixWorld);
+  const faces = extra?.get(head);
+  if (faces && extra) {
+    const sub = new Map<string, Float32Array>();
+    for (const [name, a] of faces) {
+      const m = new Float32Array(used.length * 3);
+      used.forEach((v, i) => m.set(a.subarray(v * 3, v * 3 + 3), i * 3));
+      sub.set(name, m);
+    }
+    extra.set(cap, sub);
+  }
+  return cap;
+}
+
+/** An alpha ramp along u (0 up to 0.15, 0.8 at the right), white: the scalp cap's cover as alpha (glTF BLEND). */
+function rampTexture(): THREE.Texture {
+  const w = 64;
+  const px = new Uint8Array(w * 4 * 4);
+  for (let y = 0; y < 4; y++)
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      px[i] = px[i + 1] = px[i + 2] = 255;
+      // MetaHuman mixes the scalp shade in up to 0.85 by the cover; a little less here, and none where only a few
+      // cards lie on the skin (long hair over the forehead), so a lit forehead keeps clear of smudges
+      const u = Math.min(1, Math.max(0, (x / (w - 1) - 0.15) / 0.7));
+      px[i + 3] = Math.round(0.8 * u * u * (3 - 2 * u) * 255);
+    }
+  const t = new THREE.DataTexture(px, w, 4, THREE.RGBAFormat, THREE.UnsignedByteType);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  return drawable(t);
+}
+
+async function groomGlbs(mh: MetaHuman, rig: GameRig, extra?: ExtraMorphs): Promise<GroomExport[]> {
+  const out: GroomExport[] = [];
+  const maps = new Map<THREE.Texture, THREE.Texture>();
+  for (const { kind, groom, meshes } of groomPieces(mh)) {
+    const shown = meshes.map((m) => m.visible);
+    meshes.forEach((m) => (m.visible = true)); // under a hood the hair is hidden; the game decides
+    // scalp hair cards bring the scalp's shade under them (material "scalp")
+    const cap = kind === "hair" && groom.includes("_") ? scalpCap(mh, rig, extra) : undefined;
+    const merged = mergedMesh(rig, [...meshes.map((mesh) => ({ mesh })), ...(cap ? [{ mesh: cap as THREE.Mesh }] : [])], kind, extra);
+    meshes.forEach((m, i) => (m.visible = shown[i]));
+    const source = ([] as THREE.Material[]).concat(meshes[0].material)[0] as THREE.MeshStandardMaterial;
+    const colour = source.color.clone();
+    if (source.customProgramCacheKey() !== "metahuman-hair") {
+      // a part (leaves, crest): its own material and colour
+      const material = source.clone();
+      material.name = groom;
+      merged.material = [material];
+      const g = merged.geometry;
+      g.clearGroups();
+      g.addGroup(0, g.index!.count, 0);
+      out.push({ kind, groom, glb: await glb(rigScene(rig, merged)), colour: `#${colour.getHexString(THREE.SRGBColorSpace)}`, factor: [colour.r, colour.g, colour.b] });
+      g.dispose();
+      material.dispose();
+      continue;
+    }
+    const factor: [number, number, number] = [Math.min(1, colour.r * 1.35), Math.min(1, colour.g * 1.35), Math.min(1, colour.b * 1.35)];
+    let map = source.map ? maps.get(source.map) : undefined;
+    if (source.map && !map) maps.set(source.map, (map = hairColourMap(source.map)));
+    const material = new THREE.MeshStandardMaterial({
+      name: kind,
+      color: new THREE.Color(factor[0], factor[1], factor[2]), // linear, like the factor
+      map: map ?? null,
+      roughness: source.roughness,
+      metalness: 0,
+      side: THREE.DoubleSide,
+      alphaTest: source.alphaTest,
+    });
+    // every card of a groom uses the same atlas: one material (and the scalp cap, last, its own)
+    const g = merged.geometry;
+    const capGroup = cap ? g.groups[g.groups.length - 1] : undefined;
+    g.clearGroups();
+    merged.material = [material];
+    let scalp: THREE.MeshStandardMaterial | undefined;
+    if (capGroup) {
+      g.addGroup(0, capGroup.start, 0);
+      // MetaHuman's scalp shade: the hair colour darkened (0.55), mixed in up to 0.85 by the cover
+      const k = 0.55 / 1.35;
+      scalp = new THREE.MeshStandardMaterial({ name: "scalp", color: new THREE.Color(factor[0] * k, factor[1] * k, factor[2] * k), map: rampTexture(), roughness: 0.6, metalness: 0, transparent: true, depthWrite: false });
+      merged.material.push(scalp);
+      g.addGroup(capGroup.start, capGroup.count, 1);
+      extra?.delete(cap!);
+      cap!.geometry.dispose();
+      (cap!.material as THREE.Material).dispose();
+    } else g.addGroup(0, g.index!.count, 0);
+    out.push({ kind, groom, glb: await glb(rigScene(rig, merged)), colour: `#${colour.getHexString(THREE.SRGBColorSpace)}`, factor });
+    g.dispose();
+    material.dispose();
+    scalp?.map?.dispose();
+    scalp?.dispose();
+  }
+  for (const t of maps.values()) t.dispose();
+  return out;
+}
+
+/**
+ * The grooms worn now (hair, eyebrows, beard, moustache; a people's leaf hair or crest as "hair"), each as a glb of its own on the game skeleton
+ * (GAME_JOINTS, the same rig as exportMetaHumanForGame's character): one skinned mesh named after its kind, with
+ * the face's expressions (brows and beards follow them) and, with `faceMorphs`, the face slider targets, so the
+ * groom follows the face a game shapes. Its colour is the base colour factor (see GroomExport).
+ */
+export async function exportMetaHumanGrooms(mh: MetaHuman, options: { keep?: (name: string) => boolean; faceMorphs?: boolean } = {}): Promise<GroomExport[]> {
+  const rig = gameRig(mh, options.keep ?? ((n: string) => GAME_JOINTS.test(n)));
+  mh.stop();
+  // the head too: the scalp cap under scalp hair follows its face slider targets
+  const heads = () => {
+    const out: THREE.Mesh[] = [];
+    mh.object.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh && m.geometry.getAttribute("hairCover")) out.push(m);
+    });
+    return out;
+  };
+  const collect = () => [...groomPieces(mh).flatMap((g) => g.meshes), ...heads()];
+  const face = options.faceMorphs ? faceSliderMorphs(mh, rig, collect) : undefined;
+  mh.buildExpressions();
+  mh.object.updateMatrixWorld(true);
+  return groomGlbs(mh, rig, face?.morphs(collect()));
+}
+
 function usedJoints(rig: GameRig, mesh: THREE.SkinnedMesh): string[] {
   const ji = mesh.geometry.getAttribute("skinIndex").array as ArrayLike<number>, jw = mesh.geometry.getAttribute("skinWeight").array as ArrayLike<number>;
   const used = new Set<string>();
@@ -503,6 +840,25 @@ function rigScene(rig: GameRig, mesh: THREE.SkinnedMesh): THREE.Group {
 export interface GameExportOptions extends MetaHumanExportOptions {
   /** Joints to keep (default GAME_JOINTS); the joints above them are kept too. */
   keep?: (name: string) => boolean;
+  /** Bake the skin (tone, tint, the people's pattern) and the eyes (iris colour, pupil) into their textures (default true). */
+  bakeSkin?: boolean;
+  /** Add the simple face sliders as morph targets "face:<slider>" (one step up, through the people's shape). */
+  faceMorphs?: boolean;
+  /** "merged" (default): the worn grooms are part of "body"; "separate": each its own glb (result `grooms`). */
+  grooms?: "merged" | "separate";
+  /** false: only the garments (no character glb; for exporting more outfits of the same character). */
+  character?: boolean;
+}
+
+/** What exportMetaHumanForGame gives. */
+export interface GameExport {
+  character: ArrayBuffer | null;
+  joints: string[];
+  garments: { id: string; glb: ArrayBuffer; info: GarmentExportInfo }[];
+  /** With grooms "separate": the worn grooms. */
+  grooms: GroomExport[];
+  /** The morph targets of "body", in order (expressions, then "face:<slider>"). */
+  morphs: string[];
 }
 
 /**
@@ -512,15 +868,35 @@ export interface GameExportOptions extends MetaHumanExportOptions {
  * garment on the same joints. No face rig: the set's facial expressions (blink, mouthOpen, smile, laugh, sad, angry,
  * surprise, fear, disgust, pain, shout) are morph targets of "body", named so, posed on this character's own face.
  */
-export async function exportMetaHumanForGame(
-  mh: MetaHuman,
-  options: GameExportOptions = {},
-): Promise<{ character: ArrayBuffer; joints: string[]; garments: { id: string; glb: ArrayBuffer; info: GarmentExportInfo }[] }> {
+export async function exportMetaHumanForGame(mh: MetaHuman, options: GameExportOptions = {}): Promise<GameExport> {
   const keep = options.keep ?? ((n: string) => GAME_JOINTS.test(n));
-  mh.buildExpressions(); // the face's expressions as morph targets (none if the set has no expressions.json)
-  const { body, bodyIndex, garments } = mh.exportParts();
+  const separate = options.grooms === "separate";
+  const wantCharacter = options.character !== false;
   const fps = options.fps ?? 30;
+  mh.stop();
   const rig = gameRig(mh, keep);
+  // the meshes of "body", in order: the body, then the rest drawn (not garments; not grooms if they go separately)
+  const pieces = (): { body: THREE.SkinnedMesh; others: THREE.Mesh[]; worn: Set<THREE.Object3D> } => {
+    const parts = mh.exportParts();
+    const worn = new Set<THREE.Object3D>(parts.garments.map((g) => g.mesh));
+    const cards = new Set<THREE.Object3D>(separate ? groomPieces(mh).flatMap((g) => g.meshes) : []);
+    const others: THREE.Mesh[] = [];
+    mh.object.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || m === parts.body || worn.has(m) || cards.has(m)) return;
+      for (let p: THREE.Object3D | null = m; p; p = p.parent) if (!p.visible) return;
+      others.push(m);
+    });
+    return { body: parts.body, others, worn };
+  };
+  const groomList = () => (separate ? groomPieces(mh).flatMap((g) => g.meshes) : []);
+  const collect = () => {
+    const p = pieces();
+    return [p.body, ...p.others, ...groomList()];
+  };
+  const face = wantCharacter && options.faceMorphs ? faceSliderMorphs(mh, rig, collect) : undefined;
+  mh.buildExpressions(); // the face's expressions as morph targets (none if the set has no expressions.json)
+  const { body, bodyIndex, garments, fullIndex } = mh.exportParts();
   const keptNames = new Set(rig.list.map((b) => b.name));
   const animations = (options.clips ?? []).map(({ name, clip }) => {
     const baked = bakeClip(mh, name, clip, fps);
@@ -529,16 +905,40 @@ export async function exportMetaHumanForGame(
   });
   mh.stop();
   mh.object.updateMatrixWorld(true);
-  const worn = new Set<THREE.Object3D>(garments.map((g) => g.mesh));
-  const others: THREE.Mesh[] = [];
-  mh.object.traverse((o) => {
-    const m = o as THREE.Mesh;
-    if (!m.isMesh || m === body || worn.has(m)) return;
-    for (let p: THREE.Object3D | null = m; p; p = p.parent) if (!p.visible) return;
-    others.push(m);
-  });
-  const characterMesh = mergedMesh(rig, [{ mesh: body, index: bodyIndex }, ...others.map((mesh) => ({ mesh }))], "body");
-  const character = await glb(rigScene(rig, characterMesh), animations);
+  const { others } = pieces();
+  const extra = face?.morphs([body, ...others, ...groomList()]);
+  let character: ArrayBuffer | null = null;
+  let morphs: string[] = [];
+  let grooms: GroomExport[] = [];
+  if (wantCharacter) {
+    const characterMesh = mergedMesh(rig, [{ mesh: body, index: bodyIndex }, ...others.map((mesh) => ({ mesh, index: fullIndex(mesh) }))], "body", extra);
+    morphs = Object.keys(characterMesh.morphTargetDictionary ?? {});
+    const swapped: THREE.Material[] = [];
+    if (options.bakeSkin !== false) {
+      // the skin and eyes as drawn: one baked colour map each, the colour factor white (it is in the map)
+      const baked = mh.bakeSkin();
+      const mats = characterMesh.material as THREE.Material[];
+      for (const { material, texture, normalMap, roughnessMap } of baked) {
+        const copy = material.clone();
+        copy.map = drawable(texture);
+        copy.color.set(0xffffff);
+        if (normalMap) copy.normalMap = drawable(normalMap);
+        else if (copy.normalMap) copy.normalMap = drawable(copy.normalMap);
+        if (roughnessMap) {
+          const shared = copy.metalnessMap === copy.roughnessMap;
+          copy.roughnessMap = drawable(roughnessMap);
+          if (shared) copy.metalnessMap = copy.roughnessMap;
+        }
+        mats.forEach((m, i) => m === material && (mats[i] = copy));
+        swapped.push(copy);
+        texture.dispose();
+      }
+    }
+    character = await glb(rigScene(rig, characterMesh), animations);
+    for (const m of swapped) ((m as THREE.MeshStandardMaterial).map?.dispose(), m.dispose());
+    characterMesh.geometry.dispose();
+    if (separate) grooms = await groomGlbs(mh, rig, extra);
+  }
   const bodyVertexCount = body.geometry.getAttribute("position").count;
   const out: { id: string; glb: ArrayBuffer; info: GarmentExportInfo }[] = [];
   for (const { name, mesh, data, hides } of garments) {
@@ -567,6 +967,5 @@ export async function exportMetaHumanForGame(
     merged.geometry.dispose();
     material.dispose();
   }
-  characterMesh.geometry.dispose();
-  return { character, joints: rig.list.map((b) => b.name), garments: out };
+  return { character, joints: rig.list.map((b) => b.name), garments: out, grooms, morphs };
 }
