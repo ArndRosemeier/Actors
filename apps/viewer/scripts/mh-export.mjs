@@ -37,11 +37,50 @@ await page.evaluate(({ race, kind, seed }) => window.__mhMake(race, kind, seed),
 // hair (__mhMake leaves it out)
 await page.evaluate(async (hair) => {
   const { mh } = window.metahuman;
-  for (const kind of ["hair", "eyebrows", "beard", "mustache"]) if (hair[kind]) await mh.setHair(kind, { groom: hair[kind], melanin: hair.melanin, redness: hair.redness });
+  for (const kind of ["hair", "eyebrows", "beard", "mustache"]) if (hair[kind]) await mh.setHair(kind, { groom: hair[kind], melanin: hair.melanin, redness: hair.redness, white: hair.white ?? 0, roughness: hair.roughness ?? 0.4 });
 }, spec.hair);
 
 const b64 = (s) => Buffer.from(s, "base64");
 const toB64 = `(buf) => { let s = ""; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); }`;
+
+const game = !!process.env.GAME;
+if (game) {
+  // one small skeleton (GAME_JOINTS) and one mesh for the character, every garment on the same joints
+  const done = new Set();
+  let first = true;
+  for (const outfit of spec.outfits.length ? spec.outfits : [[]]) {
+    const r = await page.evaluate(async ({ outfit, clips, first, toB64 }) => {
+      const { mh, runtime } = window.metahuman;
+      await mh.wear(runtime, outfit.filter((n) => runtime.manifest.meshes.some((m) => m.name === n)));
+      for (let i = 0; i < 100; i++) {
+        let ok = true;
+        mh.object.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material)) if (m.map && !m.map.image) ok = false; });
+        if (ok) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const list = [];
+      if (first) for (const name of clips) list.push({ name, clip: await runtime.loadClip(name) });
+      const out = await window.__export.exportMetaHumanForGame(mh, { clips: list });
+      const enc = eval(toB64);
+      return { character: first ? enc(out.character) : null, joints: out.joints, garments: out.garments.map((g) => ({ id: g.id, glb: enc(g.glb), info: g.info })) };
+    }, { outfit, clips: spec.clips, first, toB64 });
+    if (first) {
+      writeFileSync(join(outDir, "character.glb"), b64(r.character));
+      console.log(`character.glb ${(b64(r.character).length / 1e6).toFixed(1)} MB, ${r.joints.length} joints`);
+      first = false;
+    }
+    for (const f of r.garments) {
+      if (done.has(f.id)) continue;
+      done.add(f.id);
+      writeFileSync(join(outDir, "garments", `${f.id}.glb`), b64(f.glb));
+      writeFileSync(join(outDir, "garments", `${f.id}.json`), JSON.stringify(f.info) + "\n");
+      console.log(`garments/${f.id}.glb ${(b64(f.glb).length / 1e6).toFixed(2)} MB, layer ${f.info.layer}, ${f.info.joints.length} joints`);
+    }
+  }
+  writeFileSync(join(outDir, "spec.json"), JSON.stringify({ ...spec, game: true }, null, 1) + "\n");
+  await browser.close();
+  process.exit(0);
+}
 
 const character = await page.evaluate(async ({ clips, toB64 }) => {
   const { mh, runtime } = window.metahuman;
