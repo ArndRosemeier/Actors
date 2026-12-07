@@ -68,6 +68,19 @@ interface FaceSliderFile extends MetaHumanFaceSlider {
   count: number;
   scale: number;
 }
+/**
+ * A facial expression of the set (expressions.json): MetaHuman's face rig evaluated for it, as per-joint deltas in the
+ * joint's local frame: translation (m) and rotation (degrees, X then Y then Z, after the joint's rest rotation).
+ */
+interface ExpressionFileEntry {
+  name: string;
+  label: string;
+  joints: Record<string, [number, number, number, number, number, number]>;
+}
+interface ExpressionFile {
+  expressions: ExpressionFileEntry[];
+}
+
 interface FaceFile {
   groups: { name: string; label: string }[];
   sliders: FaceSliderFile[];
@@ -143,7 +156,23 @@ export class MetaHumanSet {
     /** Irises (eyes/<id>.webp) with a swatch colour each; empty if the set has none. */
     readonly eyeLibrary: { id: string; swatch: string }[] = [],
     private readonly skinFile?: SkinFile,
+    private readonly expressionFile?: ExpressionFile,
   ) {}
+
+  /**
+   * Facial expressions (expressions.json, optional: PrivateAssets tools/metahuman-expressions.py): MetaHuman's own face
+   * rig evaluated for a few expressions (blink, mouthOpen, smile, laugh, sad, angry, surprise, fear, disgust, pain,
+   * shout) as face-joint deltas. Each character poses its own face with them and keeps the result as morph targets
+   * (`MetaHuman.setExpression`); the game export writes those.
+   */
+  get expressions(): { name: string; label: string }[] {
+    return this.expressionFile?.expressions.map(({ name, label }) => ({ name, label })) ?? [];
+  }
+
+  /** One expression's joint deltas (see ExpressionFileEntry); undefined if the set has no such expression. */
+  expressionJoints(name: string): Record<string, [number, number, number, number, number, number]> | undefined {
+    return this.expressionFile?.expressions.find((x) => x.name === name)?.joints;
+  }
 
   /**
    * MetaHuman Creator's skin textures (skins/<id>.webp): the person's skin detail, with a cheek swatch each and,
@@ -201,7 +230,7 @@ export class MetaHumanSet {
   static async load(baseUrl: string): Promise<MetaHumanSet> {
     const base = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
     const optional = <T>(p: Promise<Response>, read: (r: Response) => Promise<T>) => p.then((r) => (r.ok ? read(r) : undefined)).catch(() => undefined);
-    const [file, data, index, faceFile, faceData, hair, eyes, skinFile] = await Promise.all([
+    const [file, data, index, faceFile, faceData, hair, eyes, skinFile, exprFile] = await Promise.all([
       fetch(base + "controls.json").then((r) => r.json() as Promise<ControlsFile>),
       fetch(base + "controls.bin").then((r) => r.arrayBuffer()),
       fetch(base + "index.json").then((r) => (r.ok ? (r.json() as Promise<{ characters: string[] }>) : { characters: [] })),
@@ -210,9 +239,10 @@ export class MetaHumanSet {
       optional(fetch(base + "hair/index.json"), (r) => r.json() as Promise<{ grooms: { groom: string; kind: MetaHumanHairKind }[] }>),
       optional(fetch(base + "eyes/index.json"), (r) => r.json() as Promise<{ eyes: { id: string; swatch: string }[] }>),
       optional(fetch(base + "skins/index.json"), (r) => r.json() as Promise<SkinFile>),
+      optional(fetch(base + "expressions.json"), (r) => r.json() as Promise<ExpressionFile>),
     ]);
     const face = faceFile && faceData ? faceFile : undefined;
-    return new MetaHumanSet(base, file.controls, index.characters, file, data, face, face && faceData, hair?.grooms ?? [], eyes?.eyes ?? [], skinFile);
+    return new MetaHumanSet(base, file.controls, index.characters, file, data, face, face && faceData, hair?.grooms ?? [], eyes?.eyes ?? [], skinFile, exprFile);
   }
 
   private makehumanMap?: Promise<MakeHumanMap>;
@@ -1052,6 +1082,147 @@ export class MetaHuman {
     this.buildFitted();
   }
 
+  /** Expression weights now (setExpression). */
+  readonly expression: Record<string, number> = {};
+
+  /**
+   * Blends the set's facial expressions (`set.expressions`: blink, mouthOpen, smile, laugh, sad, angry, surprise, fear,
+   * disgust, pain, shout), 0..1 each, on the GPU (morph targets of the face, teeth and lashes); names not given go to 0.
+   * They add up: { smile: 0.6, blink: 1 }. Does nothing for a set without expressions.json.
+   */
+  setExpression(weights: Record<string, number>): void {
+    for (const k of Object.keys(this.expression)) delete this.expression[k];
+    for (const [k, w] of Object.entries(weights)) if (w) this.expression[k] = w;
+    if (Object.keys(this.expression).length && !this.expressionFields) this.buildExpressions();
+    for (const m of [...this.deformables.map((d) => d.mesh), ...this.cards.map((c) => c.mesh)]) {
+      if (!m.morphTargetDictionary || !m.morphTargetInfluences) continue;
+      for (const [name, i] of Object.entries(m.morphTargetDictionary)) m.morphTargetInfluences[i] = this.expression[name] ?? 0;
+    }
+  }
+
+  private expressionFields?: { names: string[]; fields: Float32Array[] };
+
+  /** Brows, beards and moustaches follow the face's expressions (their cards' nearest face vertex, `geo`). */
+  private morphCards(cards: Card[]): void {
+    const E = this.expressionFields;
+    if (!E) return;
+    const v = new THREE.Vector3();
+    for (const c of cards) {
+      if (c.kind === "hair") continue; // scalp hair: brow raises move the forehead under it a little at most
+      const n = c.geo.length;
+      const pos = E.fields.map((f) => {
+        const d = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) {
+          const j = c.geo[i] * 3;
+          v.set(f[j], f[j + 1], f[j + 2]).applyMatrix3(c.toLocal);
+          d[i * 3] = v.x; d[i * 3 + 1] = v.y; d[i * 3 + 2] = v.z;
+        }
+        return new THREE.BufferAttribute(d, 3);
+      });
+      if (c.mesh.geometry.morphAttributes.position?.length) c.mesh.geometry.dispose();
+      c.mesh.geometry.morphAttributes.position = pos;
+      c.mesh.geometry.morphTargetsRelative = true;
+      c.mesh.updateMorphTargets();
+      c.mesh.morphTargetDictionary = Object.fromEntries(E.names.map((nm, i) => [nm, i]));
+      c.mesh.morphTargetInfluences = E.names.map((nm) => this.expression[nm] ?? 0);
+    }
+  }
+
+  /**
+   * Each expression on this character's own face: the face joints posed by the expression's deltas (bind pose otherwise),
+   * the face parts skinned on the CPU, minus the bind pose. Per expression a dense field over the neutral face
+   * (model-space metres, by `_MHGEO`), so lids close on this face's own eyes and brows and beards can follow.
+   */
+  private poseExpressions(names: string[]): Float32Array[] {
+    const faces = this.deformables.filter((d) => d.part === "face" && (d.mesh as THREE.SkinnedMesh).isSkinnedMesh);
+    if (!faces.length) return [];
+    const skeleton = (faces[0].mesh as THREE.SkinnedMesh).skeleton;
+    const saved = skeleton.bones.map((b) => [b.position.clone(), b.quaternion.clone(), b.scale.clone()] as const);
+    // the rest pose (what the face's shaped rest positions were bound in)
+    const bind = (): void => {
+      for (const b of skeleton.bones) {
+        const r = this.restLocal.get(b);
+        if (r) { b.position.copy(r.p); b.quaternion.copy(r.q); b.scale.copy(r.s); }
+      }
+      this.object.updateMatrixWorld(true);
+    };
+    const skinned = (def: Deformable, out: Float32Array): void => {
+      const m = def.mesh as THREE.SkinnedMesh, v = new THREE.Vector3();
+      const pos = m.geometry.getAttribute("position").array as Float32Array; // the shaped rest
+      for (let i = 0; i < def.geo.length; i++) {
+        v.fromArray(pos, i * 3);
+        m.applyBoneTransform(i, v);
+        v.toArray(out, i * 3);
+      }
+    };
+    bind();
+    const base = faces.map((def) => { const a = new Float32Array(def.rest.length); skinned(def, a); return a; });
+    const e = new THREE.Euler(0, 0, 0, "ZYX"), q = new THREE.Quaternion(), d = new THREE.Vector3();
+    const fields = names.map((name) => {
+      bind();
+      for (const [joint, [tx, ty, tz, rx, ry, rz]] of Object.entries(this.set.expressionJoints(name) ?? {})) {
+        const b = this.bones.get(joint);
+        if (!b) continue;
+        b.position.x += tx; b.position.y += ty; b.position.z += tz;
+        b.quaternion.multiply(q.setFromEuler(e.set(THREE.MathUtils.degToRad(rx), THREE.MathUtils.degToRad(ry), THREE.MathUtils.degToRad(rz), "ZYX")));
+      }
+      this.object.updateMatrixWorld(true);
+      const f = new Float32Array(this.set.faceCount * 3);
+      faces.forEach((def, k) => {
+        const now = new Float32Array(def.rest.length);
+        skinned(def, now);
+        const toModel = new THREE.Matrix3().setFromMatrix4(def.toModel);
+        for (let i = 0; i < def.geo.length; i++) {
+          d.set(now[i * 3] - base[k][i * 3], now[i * 3 + 1] - base[k][i * 3 + 1], now[i * 3 + 2] - base[k][i * 3 + 2]);
+          if (d.lengthSq() < 1e-12) continue;
+          d.applyMatrix3(toModel).toArray(f, def.geo[i] * 3);
+        }
+      });
+      return f;
+    });
+    skeleton.bones.forEach((b, i) => { b.position.copy(saved[i][0]); b.quaternion.copy(saved[i][1]); b.scale.copy(saved[i][2]); });
+    this.object.updateMatrixWorld(true);
+    return fields;
+  }
+
+  /**
+   * Morph targets from the set's expressions on every face part they move (local deltas) and on brows
+   * and beards. Made when an expression is first shown and again after a shape change; the game export calls it too.
+   */
+  buildExpressions(): void {
+    const names = this.set.expressions.map((e) => e.name);
+    if (!names.length) return;
+    const fields = this.poseExpressions(names);
+    this.expressionFields = { names, fields };
+    this.morphCards(this.cards);
+    const v = new THREE.Vector3();
+    for (const def of this.deformables) {
+      if (def.part !== "face") continue;
+      const g = def.mesh.geometry;
+      const n = def.geo.length;
+      const pos: THREE.BufferAttribute[] = [];
+      let moves = false;
+      for (const f of fields) {
+        const d = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) {
+          const j = def.geo[i] * 3;
+          if (f[j] === 0 && f[j + 1] === 0 && f[j + 2] === 0) continue;
+          v.set(f[j], f[j + 1], f[j + 2]).applyMatrix3(def.toLocal);
+          d[i * 3] = v.x; d[i * 3 + 1] = v.y; d[i * 3 + 2] = v.z;
+          moves = true;
+        }
+        pos.push(new THREE.BufferAttribute(d, 3));
+      }
+      if (!moves) continue;
+      if (g.morphAttributes.position?.length) g.dispose(); // three keeps a morph texture per geometry: drop the old one
+      g.morphAttributes.position = pos; // positions only: morphed normals made the folds blotchy, the normal maps carry the detail
+      g.morphTargetsRelative = true;
+      def.mesh.updateMorphTargets();
+      def.mesh.morphTargetDictionary = Object.fromEntries(names.map((nm, i) => [nm, i]));
+      def.mesh.morphTargetInfluences = names.map((nm) => this.expression[nm] ?? 0);
+    }
+  }
+
   /** Skinned meshes of a glTF scene, rebound to this character's bones (joints it lacks are hung under their parent). */
   private adopt(scene: THREE.Object3D): THREE.SkinnedMesh[] {
     scene.updateMatrixWorld(true);
@@ -1183,6 +1354,7 @@ export class MetaHuman {
     this.cards.push(...added);
     this.applyHat();
     this.shapeCards(added);
+    this.morphCards(added);
     this.placeCards();
     this.updateScalp();
   }
@@ -1492,6 +1664,8 @@ export class MetaHuman {
     this.rebind();
     this.shapeCards(this.cards);
     this.placeCards();
+    this.expressionFields = undefined; // posed again for the new shape when an expression is next shown
+    if (Object.keys(this.expression).length) this.buildExpressions();
     this.buildFitted();
   }
 
