@@ -792,7 +792,7 @@ async function main() {
       ...(Object.keys(textures).length ? { textures } : {}),
       optional: true,
       // MakeHuman clothes already sit off the skin; a little extra keeps them above the base garments.
-      inflate: 0.002,
+      inflate: item.inflate ?? 0.002,
       // "cutouts": more than a few faces are see-through (texture alpha), so it can't hide skin by rays
       // (ThreeActor.garmentCover). A handful in a big mesh (a buckle's hole, a strap's end) don't count.
       tags: [`fabric:${item.fabric ?? "smooth"}`, ...(item.sheer ? ["sheer"] : []), ...(covering.length < cloObj.faces.length * 0.995 ? ["cutouts"] : []), ...(item.coversAnatomy ? ["covers:anatomy"] : []), ...(item.hidesHair ? ["covers:hair"] : []), ...(item.tucked ? ["tucked"] : []), ...(item.layer !== undefined ? [`layer:${item.layer}`] : []), `license:${item.license ?? "CC0"}`],
