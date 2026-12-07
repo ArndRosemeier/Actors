@@ -52,7 +52,9 @@ describe("sparseMorphs", () => {
     expect(Array.from(uints(a.sparse.indices.bufferView))).toEqual([1]);
     expect(Array.from(floats(a.sparse.values.bufferView))).toEqual([0, 0.5, 0]);
     expect(b.bufferView).toBeUndefined();
-    expect(b.sparse).toBeUndefined(); // moves nothing: no data, reads as zeros
+    // moves nothing: one zero entry, so strict readers (Rust's gltf crate) load it
+    expect(b.sparse.count).toBe(1);
+    expect(Array.from(floats(b.sparse.values.bufferView))).toEqual([0, 0, 0]);
     expect(json.buffers[0].byteLength % 4).toBe(0);
   });
 });

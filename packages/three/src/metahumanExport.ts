@@ -180,7 +180,9 @@ export function sparseMorphs(file: ArrayBuffer): ArrayBuffer {
     }
     delete a.bufferView;
     delete a.byteOffset;
-    if (!idx.length) return; // all zeros: an accessor without data reads as zeros
+    // all zeros: one zero entry, because readers such as Rust's gltf crate refuse an accessor with neither a
+    // bufferView nor sparse data (valid glTF, but sparse.count must be at least 1)
+    if (!idx.length) (idx.push(0), val.push(0, 0, 0));
     const iv = newViews.push({ buffer: 0, byteOffset: add(new Uint8Array(new Uint32Array(idx).buffer)), byteLength: idx.length * 4 }) - 1;
     const vv = newViews.push({ buffer: 0, byteOffset: add(new Uint8Array(new Float32Array(val).buffer)), byteLength: val.length * 4 }) - 1;
     a.sparse = { count: idx.length, indices: { bufferView: iv, componentType: 5125 }, values: { bufferView: vv } };
