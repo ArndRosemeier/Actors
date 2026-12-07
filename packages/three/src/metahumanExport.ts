@@ -82,8 +82,49 @@ function drawable(t: THREE.Texture): THREE.Texture {
   return out;
 }
 
+const SLOTS = ["map", "normalMap", "roughnessMap", "metalnessMap", "aoMap", "emissiveMap", "alphaMap"] as const;
+
+/**
+ * Makes the materials under `root` plain glTF for engines that read only PNG and JPEG and want numbers: images
+ * written as JPEG (PNG for the colour maps of materials with alpha: hair, lashes, lace) instead of the WebP the
+ * MetaHuman files bring, and a missing roughness or metalness as a number. Returns the undo.
+ */
+function plainMaterials(root: THREE.Object3D): () => void {
+  const undo: (() => void)[] = [];
+  const seen = new Set<THREE.Material>();
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.visible) return;
+    for (const m of ([] as THREE.Material[]).concat(mesh.material)) {
+      if (seen.has(m)) continue;
+      seen.add(m);
+      const mat = m as THREE.MeshStandardMaterial;
+      const alpha = mat.transparent || mat.alphaTest > 0 || !!mat.alphaMap;
+      for (const slot of SLOTS) {
+        const t = mat[slot] as THREE.Texture | null | undefined;
+        if (!t) continue;
+        const was = t.userData.mimeType;
+        t.userData.mimeType = slot === "map" && alpha ? "image/png" : "image/jpeg";
+        undo.push(() => (t.userData.mimeType = was));
+      }
+      for (const key of ["roughness", "metalness"] as const) {
+        const v = mat[key];
+        if (Number.isFinite(v)) continue;
+        mat[key] = key === "roughness" ? 0.5 : 0;
+        undo.push(() => (mat[key] = v));
+      }
+    }
+  });
+  return () => undo.forEach((u) => u());
+}
+
 async function glb(root: THREE.Object3D, animations: THREE.AnimationClip[] = []): Promise<ArrayBuffer> {
-  return (await new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: true, animations })) as ArrayBuffer;
+  const restore = plainMaterials(root);
+  try {
+    return (await new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: true, animations })) as ArrayBuffer;
+  } finally {
+    restore();
+  }
 }
 
 /**
@@ -197,4 +238,226 @@ export async function exportMetaHumanGarments(mh: MetaHuman): Promise<{ id: stri
     geometry.dispose();
   }
   return out;
+}
+
+// ------------------------------------------------------------------ game variant: one small skeleton
+
+/**
+ * Joints a game keeps (`exportMetaHumanForGame`): UE's main body joints, fingers with metacarpals, the twist joints,
+ * jaw and eyes; with the joints above them 84 in all. Every other joint (face rig, correctives, finger
+ * bulges, toes) is folded into the nearest kept joint above it: its vertices follow that one.
+ */
+export const GAME_JOINTS =
+  /^(root|pelvis|spine_0[1-5]|neck_0[12]|head|clavicle_[lr]|upperarm_[lr]|lowerarm_[lr]|hand_[lr]|(thumb|index|middle|ring|pinky)_0[123]_[lr]|(index|middle|ring|pinky)_metacarpal_[lr]|thigh_[lr]|calf_[lr]|foot_[lr]|ball_[lr]|(upperarm|lowerarm|thigh|calf)_twist_0[12]_[lr]|FACIAL_C_Jaw|FACIAL_[LR]_Eye)$/;
+
+interface GameRig {
+  holder: THREE.Group;
+  /** Kept joints, in skin order. */
+  list: THREE.Bone[];
+  /** Original bone -> index in `list` of the nearest kept joint at or above it. */
+  target(bone: THREE.Object3D): number;
+  /** MetaHuman model space from world (rest). */
+  toModel: THREE.Matrix4;
+}
+
+function gameRig(mh: MetaHuman, keep: (name: string) => boolean): GameRig {
+  mh.object.updateMatrixWorld(true);
+  const toModel = mh.object.matrixWorld.clone().invert();
+  const kept = new Set<string>();
+  for (const b of mh.bones.values()) {
+    if (!keep(b.name)) continue;
+    for (let o: THREE.Object3D | null = b; o && (o as THREE.Bone).isBone; o = o.parent) kept.add(o.name);
+  }
+  const holder = new THREE.Group();
+  holder.name = "skeleton";
+  const list: THREE.Bone[] = [];
+  const index = new Map<string, number>();
+  const model = (o: THREE.Object3D) => toModel.clone().multiply(o.matrixWorld);
+  const walk = (b: THREE.Object3D, parent: THREE.Object3D, parentModel: THREE.Matrix4) => {
+    let next = parent, nextModel = parentModel;
+    if ((b as THREE.Bone).isBone && kept.has(b.name)) {
+      const m = model(b);
+      const c = new THREE.Bone();
+      c.name = b.name;
+      parentModel.clone().invert().multiply(m).decompose(c.position, c.quaternion, c.scale);
+      parent.add(c);
+      index.set(b.name, list.length);
+      list.push(c);
+      (next = c), (nextModel = m);
+    }
+    for (const child of b.children) if ((child as THREE.Bone).isBone) walk(child, next, nextModel);
+  };
+  // the armature's own place (MetaHuman's Z-up to Y-up turn) stays on the holder, so the root joint keeps its own
+  // rest (at the origin, unturned) and the baked clips, which hold each joint's local turn, apply as they are
+  const root = rootBone(mh);
+  const armature = root.parent ? model(root.parent) : new THREE.Matrix4();
+  armature.decompose(holder.position, holder.quaternion, holder.scale);
+  walk(root, holder, armature);
+  const cache = new Map<THREE.Object3D, number>();
+  const target = (bone: THREE.Object3D): number => {
+    let t = cache.get(bone);
+    if (t !== undefined) return t;
+    let o: THREE.Object3D | null = bone;
+    while (o && !index.has(o.name)) o = o.parent;
+    t = o ? index.get(o.name)! : 0;
+    cache.set(bone, t);
+    return t;
+  };
+  return { holder, list, target, toModel };
+}
+
+/**
+ * One skinned mesh on the rig from several meshes of the MetaHuman at rest (first one first, so its vertex numbers
+ * stay): points in model space, skin moved onto the kept joints (four strongest), one material group per source
+ * material. A plain mesh under a bone (hair cards) follows that bone.
+ */
+function mergedMesh(rig: GameRig, sources: { mesh: THREE.Mesh; index?: ArrayLike<number> }[], name: string): THREE.SkinnedMesh {
+  const pos: number[] = [], nor: number[] = [], uv: number[] = [], ji: number[] = [], jw: number[] = [], idx: number[] = [];
+  const materials: THREE.Material[] = [];
+  const groups: [number, number, number][] = [];
+  const v = new THREE.Vector3();
+  for (const { mesh, index } of sources) {
+    const g = mesh.geometry;
+    const base = pos.length / 3;
+    const m = rig.toModel.clone().multiply(mesh.matrixWorld);
+    const nm = new THREE.Matrix3().getNormalMatrix(m);
+    const P = g.getAttribute("position"), N = g.getAttribute("normal"), U = g.getAttribute("uv");
+    const skinned = (mesh as THREE.SkinnedMesh).isSkinnedMesh ? (mesh as THREE.SkinnedMesh) : null;
+    const SI = skinned && g.getAttribute("skinIndex"), SW = skinned && g.getAttribute("skinWeight");
+    let owner: THREE.Object3D | null = mesh.parent;
+    while (owner && !(owner as THREE.Bone).isBone) owner = owner.parent;
+    const fixed = owner ? rig.target(owner) : 0;
+    for (let i = 0; i < P.count; i++) {
+      v.fromBufferAttribute(P, i).applyMatrix4(m);
+      pos.push(v.x, v.y, v.z);
+      if (N) v.fromBufferAttribute(N, i).applyMatrix3(nm).normalize();
+      else v.set(0, 1, 0);
+      nor.push(v.x, v.y, v.z);
+      uv.push(U ? U.getX(i) : 0, U ? U.getY(i) : 0);
+      const w = new Map<number, number>();
+      if (SI && SW) {
+        for (let k = 0; k < 4; k++) {
+          const wt = SW.getComponent(i, k);
+          if (!(wt > 0)) continue;
+          const t = rig.target(skinned!.skeleton.bones[SI.getComponent(i, k)]);
+          w.set(t, (w.get(t) ?? 0) + wt);
+        }
+      }
+      if (!w.size) w.set(fixed, 1);
+      const top = [...w].sort((a, b) => b[1] - a[1]).slice(0, 4);
+      const sum = top.reduce((s, [, x]) => s + x, 0);
+      for (let k = 0; k < 4; k++) (ji.push(top[k]?.[0] ?? 0), jw.push(top[k] ? top[k][1] / sum : 0));
+    }
+    const src = index ?? (g.index ? g.index.array : Array.from({ length: P.count }, (_, i) => i));
+    const mats = ([] as THREE.Material[]).concat(mesh.material);
+    const parts = Array.isArray(mesh.material) && g.groups.length ? g.groups : [{ start: 0, count: src.length, materialIndex: 0 }];
+    for (const part of parts) {
+      const start = idx.length;
+      const end = Math.min(src.length, part.start + part.count);
+      for (let t = part.start; t < end; t++) idx.push(src[t] + base);
+      groups.push([start, idx.length - start, materials.length + (part.materialIndex ?? 0)]);
+    }
+    materials.push(...mats);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geometry.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
+  geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  geometry.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(ji, 4));
+  geometry.setAttribute("skinWeight", new THREE.Float32BufferAttribute(jw, 4));
+  geometry.setIndex(idx);
+  for (const [start, count, mi] of groups) if (count) geometry.addGroup(start, count, mi);
+  const out = new THREE.SkinnedMesh(geometry, materials);
+  out.name = name;
+  return out;
+}
+
+function usedJoints(rig: GameRig, mesh: THREE.SkinnedMesh): string[] {
+  const ji = mesh.geometry.getAttribute("skinIndex").array as ArrayLike<number>, jw = mesh.geometry.getAttribute("skinWeight").array as ArrayLike<number>;
+  const used = new Set<string>();
+  for (let i = 0; i < ji.length; i++) if (jw[i] > 0) used.add(rig.list[ji[i]].name);
+  return [...used];
+}
+
+/** A scene of the rig and one merged mesh, bound at rest, ready for the exporter. */
+function rigScene(rig: GameRig, mesh: THREE.SkinnedMesh): THREE.Group {
+  const scene = new THREE.Group();
+  const holder = rig.holder.clone(true);
+  scene.add(holder, mesh);
+  scene.updateMatrixWorld(true);
+  const bones: THREE.Bone[] = [];
+  const byName = new Map<string, THREE.Bone>();
+  holder.traverse((o) => { if ((o as THREE.Bone).isBone) byName.set(o.name, o as THREE.Bone); });
+  for (const b of rig.list) bones.push(byName.get(b.name)!);
+  mesh.bind(new THREE.Skeleton(bones), new THREE.Matrix4());
+  return scene;
+}
+
+export interface GameExportOptions extends MetaHumanExportOptions {
+  /** Joints to keep (default GAME_JOINTS); the joints above them are kept too. */
+  keep?: (name: string) => boolean;
+}
+
+/**
+ * The MetaHuman for a game engine with a small joint palette: one skinned mesh named "body" (the body's vertices
+ * first, so garments' `hidesBodyVertices` index it; then face, eyes, teeth, lashes, hair cards and parts, one
+ * material each) on one skin of 84 joints (GAME_JOINTS), the clips baked on those joints, and every worn
+ * garment on the same joints. No face rig: the face is a still.
+ */
+export async function exportMetaHumanForGame(
+  mh: MetaHuman,
+  options: GameExportOptions = {},
+): Promise<{ character: ArrayBuffer; joints: string[]; garments: { id: string; glb: ArrayBuffer; info: GarmentExportInfo }[] }> {
+  const keep = options.keep ?? ((n: string) => GAME_JOINTS.test(n));
+  const { body, bodyIndex, garments } = mh.exportParts();
+  const fps = options.fps ?? 30;
+  const rig = gameRig(mh, keep);
+  const keptNames = new Set(rig.list.map((b) => b.name));
+  const animations = (options.clips ?? []).map(({ name, clip }) => {
+    const baked = bakeClip(mh, name, clip, fps);
+    baked.tracks = baked.tracks.filter((t) => keptNames.has(t.name.split(".")[0]));
+    return baked;
+  });
+  mh.stop();
+  mh.object.updateMatrixWorld(true);
+  const worn = new Set<THREE.Object3D>(garments.map((g) => g.mesh));
+  const others: THREE.Mesh[] = [];
+  mh.object.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || m === body || worn.has(m)) return;
+    for (let p: THREE.Object3D | null = m; p; p = p.parent) if (!p.visible) return;
+    others.push(m);
+  });
+  const characterMesh = mergedMesh(rig, [{ mesh: body, index: bodyIndex }, ...others.map((mesh) => ({ mesh }))], "body");
+  const character = await glb(rigScene(rig, characterMesh), animations);
+  const bodyVertexCount = body.geometry.getAttribute("position").count;
+  const out: { id: string; glb: ArrayBuffer; info: GarmentExportInfo }[] = [];
+  for (const { name, mesh, data, hides } of garments) {
+    const material = (mesh.material as THREE.MeshStandardMaterial).clone();
+    material.polygonOffset = false;
+    material.userData = {};
+    material.name = name;
+    if (material.normalMap) material.normalMap = drawable(material.normalMap);
+    const merged = mergedMesh(rig, [{ mesh, index: data.indices }], name);
+    merged.material = [material];
+    const tint = (mesh.material as THREE.Material).userData.tint as { uTintMeanLum: { value: number } } | undefined;
+    const own = data.def.material.color ?? [0.8, 0.8, 0.8];
+    const colour = data.def.textures?.color ? new THREE.Color().setRGB(own[0], own[1], own[2], THREE.SRGBColorSpace) : new THREE.Color(own[0], own[1], own[2]);
+    out.push({
+      id: name,
+      glb: await glb(rigScene(rig, merged)),
+      info: {
+        id: name,
+        layer: garmentLayer(data.def),
+        tint: { colour: `#${colour.getHexString(THREE.SRGBColorSpace)}`, meanLum: tint?.uTintMeanLum.value ?? 0.2, mask: null },
+        hidesBodyVertices: [...hides],
+        bodyVertexCount,
+        joints: usedJoints(rig, merged),
+      },
+    });
+    merged.geometry.dispose();
+    material.dispose();
+  }
+  characterMesh.geometry.dispose();
+  return { character, joints: rig.list.map((b) => b.name), garments: out };
 }
