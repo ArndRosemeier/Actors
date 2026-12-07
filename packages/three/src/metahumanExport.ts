@@ -121,10 +121,94 @@ function plainMaterials(root: THREE.Object3D): () => void {
 async function glb(root: THREE.Object3D, animations: THREE.AnimationClip[] = []): Promise<ArrayBuffer> {
   const restore = plainMaterials(root);
   try {
-    return (await new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: true, animations })) as ArrayBuffer;
+    return sparseMorphs((await new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: true, animations })) as ArrayBuffer);
   } finally {
     restore();
   }
+}
+
+/**
+ * Rewrites a GLB's morph target accessors as sparse accessors (only the vertices a target moves: a face expression
+ * moves the face, not the body), and packs the binary chunk again without the dense arrays. Other data is unchanged.
+ */
+export function sparseMorphs(file: ArrayBuffer): ArrayBuffer {
+  const dv = new DataView(file);
+  const jsonLen = dv.getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(new Uint8Array(file, 20, jsonLen)));
+  const binStart = 20 + jsonLen + 8;
+  const targets = new Set<number>();
+  for (const m of json.meshes ?? []) for (const p of m.primitives ?? []) for (const t of p.targets ?? []) for (const a of Object.values(t)) targets.add(a as number);
+  if (!targets.size) return file;
+  const views: { byteOffset?: number; byteLength: number; byteStride?: number; target?: number; buffer: number }[] = json.bufferViews;
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  const add = (bytes: Uint8Array): number => {
+    const pad = (4 - (length % 4)) % 4;
+    if (pad) (chunks.push(new Uint8Array(pad)), (length += pad));
+    const at = length;
+    chunks.push(bytes);
+    length += bytes.length;
+    return at;
+  };
+  const newViews: typeof views = [];
+  const remap = new Map<number, number>();
+  const keepView = (i: number): number => {
+    let j = remap.get(i);
+    if (j === undefined) {
+      const v = views[i];
+      const at = add(new Uint8Array(file, binStart + (v.byteOffset ?? 0), v.byteLength));
+      j = newViews.push({ ...v, byteOffset: at }) - 1;
+      remap.set(i, j);
+    }
+    return j;
+  };
+  const morphViews = new Set<number>([...targets].map((a) => json.accessors[a].bufferView));
+  json.accessors.forEach((a: { bufferView?: number; byteOffset?: number; count: number; type: string; componentType: number; sparse?: unknown }, i: number) => {
+    if (!targets.has(i) || a.type !== "VEC3" || a.componentType !== 5126 || a.bufferView === undefined) {
+      if (a.bufferView !== undefined) a.bufferView = keepView(a.bufferView);
+      return;
+    }
+    const v = views[a.bufferView];
+    const stride = v.byteStride ?? 12;
+    const base = binStart + (v.byteOffset ?? 0) + (a.byteOffset ?? 0);
+    const idx: number[] = [], val: number[] = [];
+    for (let k = 0; k < a.count; k++) {
+      const x = dv.getFloat32(base + k * stride, true), y = dv.getFloat32(base + k * stride + 4, true), z = dv.getFloat32(base + k * stride + 8, true);
+      if (Math.abs(x) + Math.abs(y) + Math.abs(z) < 1e-7) continue;
+      idx.push(k);
+      val.push(x, y, z);
+    }
+    delete a.bufferView;
+    delete a.byteOffset;
+    if (!idx.length) return; // all zeros: an accessor without data reads as zeros
+    const iv = newViews.push({ buffer: 0, byteOffset: add(new Uint8Array(new Uint32Array(idx).buffer)), byteLength: idx.length * 4 }) - 1;
+    const vv = newViews.push({ buffer: 0, byteOffset: add(new Uint8Array(new Float32Array(val).buffer)), byteLength: val.length * 4 }) - 1;
+    a.sparse = { count: idx.length, indices: { bufferView: iv, componentType: 5125 }, values: { bufferView: vv } };
+  });
+  // views only images (or other users) still reference
+  for (const img of json.images ?? []) if (img.bufferView !== undefined) img.bufferView = keepView(img.bufferView);
+  for (const [i] of views.entries()) if (!remap.has(i) && !morphViews.has(i)) keepView(i); // nothing else is dropped
+  json.bufferViews = newViews;
+  json.buffers = [{ byteLength: length + ((4 - (length % 4)) % 4) }];
+  const bin = new Uint8Array(json.buffers[0].byteLength);
+  let o = 0;
+  for (const c of chunks) (bin.set(c, o), (o += c.length));
+  let text = new TextEncoder().encode(JSON.stringify(json));
+  const jpad = (4 - (text.length % 4)) % 4;
+  if (jpad) text = new Uint8Array([...text, ...new Array(jpad).fill(0x20)]);
+  const total = 12 + 8 + text.length + 8 + bin.length;
+  const out = new ArrayBuffer(total);
+  const w = new DataView(out);
+  w.setUint32(0, 0x46546c67, true);
+  w.setUint32(4, 2, true);
+  w.setUint32(8, total, true);
+  w.setUint32(12, text.length, true);
+  w.setUint32(16, 0x4e4f534a, true);
+  new Uint8Array(out, 20, text.length).set(text);
+  w.setUint32(20 + text.length, bin.length, true);
+  w.setUint32(24 + text.length, 0x004e4942, true);
+  new Uint8Array(out, 28 + text.length).set(bin);
+  return out;
 }
 
 /**
@@ -316,11 +400,25 @@ function mergedMesh(rig: GameRig, sources: { mesh: THREE.Mesh; index?: ArrayLike
   const materials: THREE.Material[] = [];
   const groups: [number, number, number][] = [];
   const v = new THREE.Vector3();
+  // morph targets (facial expressions) of any source, by name; sources without one add zeros
+  const morphNames = [...new Set(sources.flatMap(({ mesh }) => Object.keys(mesh.morphTargetDictionary ?? {})))];
+  const morphs = morphNames.map(() => [] as number[]);
   for (const { mesh, index } of sources) {
     const g = mesh.geometry;
     const base = pos.length / 3;
     const m = rig.toModel.clone().multiply(mesh.matrixWorld);
     const nm = new THREE.Matrix3().getNormalMatrix(m);
+    const dm = new THREE.Matrix3().setFromMatrix4(m);
+    morphNames.forEach((name, k) => {
+      const at = mesh.morphTargetDictionary?.[name];
+      const D = at === undefined ? undefined : g.morphAttributes.position?.[at];
+      const n = g.getAttribute("position").count;
+      for (let i = 0; i < n; i++) {
+        if (D) v.fromBufferAttribute(D, i).applyMatrix3(dm);
+        else v.set(0, 0, 0);
+        morphs[k].push(v.x, v.y, v.z);
+      }
+    });
     const P = g.getAttribute("position"), N = g.getAttribute("normal"), U = g.getAttribute("uv");
     const skinned = (mesh as THREE.SkinnedMesh).isSkinnedMesh ? (mesh as THREE.SkinnedMesh) : null;
     const SI = skinned && g.getAttribute("skinIndex"), SW = skinned && g.getAttribute("skinWeight");
@@ -367,8 +465,17 @@ function mergedMesh(rig: GameRig, sources: { mesh: THREE.Mesh; index?: ArrayLike
   geometry.setAttribute("skinWeight", new THREE.Float32BufferAttribute(jw, 4));
   geometry.setIndex(idx);
   for (const [start, count, mi] of groups) if (count) geometry.addGroup(start, count, mi);
+  if (morphNames.length) {
+    geometry.morphAttributes.position = morphs.map((a) => new THREE.Float32BufferAttribute(a, 3));
+    geometry.morphTargetsRelative = true;
+  }
   const out = new THREE.SkinnedMesh(geometry, materials);
   out.name = name;
+  if (morphNames.length) {
+    out.updateMorphTargets();
+    out.morphTargetDictionary = Object.fromEntries(morphNames.map((n, i) => [n, i]));
+    out.morphTargetInfluences = morphNames.map(() => 0);
+  }
   return out;
 }
 
@@ -402,13 +509,15 @@ export interface GameExportOptions extends MetaHumanExportOptions {
  * The MetaHuman for a game engine with a small joint palette: one skinned mesh named "body" (the body's vertices
  * first, so garments' `hidesBodyVertices` index it; then face, eyes, teeth, lashes, hair cards and parts, one
  * material each) on one skin of 84 joints (GAME_JOINTS), the clips baked on those joints, and every worn
- * garment on the same joints. No face rig: the face is a still.
+ * garment on the same joints. No face rig: the set's facial expressions (blink, mouthOpen, smile, laugh, sad, angry,
+ * surprise, fear, disgust, pain, shout) are morph targets of "body", named so, posed on this character's own face.
  */
 export async function exportMetaHumanForGame(
   mh: MetaHuman,
   options: GameExportOptions = {},
 ): Promise<{ character: ArrayBuffer; joints: string[]; garments: { id: string; glb: ArrayBuffer; info: GarmentExportInfo }[] }> {
   const keep = options.keep ?? ((n: string) => GAME_JOINTS.test(n));
+  mh.buildExpressions(); // the face's expressions as morph targets (none if the set has no expressions.json)
   const { body, bodyIndex, garments } = mh.exportParts();
   const fps = options.fps ?? 30;
   const rig = gameRig(mh, keep);

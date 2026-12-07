@@ -74,6 +74,8 @@ async function start(baseUrl: string): Promise<void> {
   let people: RaceSettings = { race: startRace && RACE_IDS.includes(startRace) ? startRace : "human", race2: null, mix: 0.5, size: 0.5 };
   let spec: Spec = randomSpec(set, false, people);
   let clipName = params.get("clip") ?? (clips.includes("idle") ? "idle" : clips[0]);
+  // a facial expression of the set (expressions.json), ?expression=smile; "" = none
+  let expression = params.get("expression") ?? "";
   let current: MetaHuman | undefined;
   let remove: (() => void) | undefined;
   let ticket = 0;
@@ -93,6 +95,7 @@ async function start(baseUrl: string): Promise<void> {
     current?.dispose();
     current = mh;
     mh.setOutfit(outfit);
+    if (expression) mh.setExpression({ [expression]: 1 });
     remove = stage.add({ object: mh.object, update: (dt) => mh.update(dt) });
     // ?weapon=sword (or several: sword,shield) puts stand-in weapons in the hands (see standins.ts).
     // A .glb URL loads a real weapon model with its grip marks (glTF nodes "grip", "grip2", "strap", bows'
@@ -157,6 +160,7 @@ async function start(baseUrl: string): Promise<void> {
       <label class="mh-check" title="On: a few sliders for what players care about (eye size, jaw width, weight, ...), each moving many of MetaHuman's own controls. Off: every MetaHuman control."><input type="checkbox" data-simple ${simple ? "checked" : ""}> Simple sliders</label>
       <h2>Motion</h2>
       <select data-clip><option value="">(rest pose)</option>${clips.map((c) => `<option ${c === clipName ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+      ${set.expressions.length ? `<label title="MetaHuman's own face rig, posed on this face"><span>Face</span><select data-expression><option value="">(neutral)</option>${set.expressions.map((e) => `<option value="${esc(e.name)}" ${e.name === expression ? "selected" : ""}>${esc(e.label)}</option>`).join("")}</select><span></span></label>` : ""}
       ${wardrobeSection(mh)}
       ${mh?.hasOutfit ? `<label class="mh-check"><input type="checkbox" data-outfit ${outfit ? "checked" : ""}> Outfit (MetaHuman Creator's default garment)</label>` : ""}
       ${faceSection(mh)}
@@ -178,6 +182,12 @@ async function start(baseUrl: string): Promise<void> {
       clipName = (e.target as HTMLSelectElement).value;
       void play();
     };
+    const exprSelect = panel.querySelector<HTMLSelectElement>("[data-expression]");
+    if (exprSelect)
+      exprSelect.onchange = () => {
+        expression = exprSelect.value;
+        mh?.setExpression(expression ? { [expression]: 1 } : {});
+      };
     const outfitBox = panel.querySelector<HTMLInputElement>("[data-outfit]");
     if (outfitBox)
       outfitBox.onchange = () => {
