@@ -2,7 +2,7 @@
 // at the fit (and before/after comparisons with NOSHELLS=1 or another branch).
 // Usage (dev server running, MetaHuman files served with CORS):
 //   node scripts/mh-wardrobe.mjs <metahuman.html URL with ?base=...> <outDir>
-//   OUTFITS=knight,monk (ids of mh-outfits.json)  BODIES=f,m  RACES=human,dwarf  SIZE=640
+//   OUTFITS=knight,monk (ids of mh-outfits.json)  BODIES=f,m  RACES=human,dwarf  SIZE=640  DIST=0.9 (camera distance for view@part)
 //   SHOTS=front:idle:0,back:idle:0,side:walk:0.3,front:sit:0.5,threequarter:crouch:0.5
 // Files: <outDir>/<race>-<body>-<outfit>-<view>-<clip>.png
 import { chromium } from "playwright-core";
@@ -46,7 +46,7 @@ for (const race of races)
         await new Promise((r) => setTimeout(r, 300));
       }, names);
       for (const [view, clip, at] of shots) {
-        const png = await page.evaluate(async ({ view, clip, at, size }) => {
+        const png = await page.evaluate(async ({ view, clip, at, size, dist }) => {
           const { mh, stage, runtime } = window.metahuman;
           stage.renderer.setAnimationLoop(null);
           stage.renderer.setPixelRatio(1);
@@ -65,14 +65,14 @@ for (const race of races)
           const mid = h / 2;
           const d = h * 1.75;
           const [name, close] = view.split("@");
-          const dir = { front: [0, 0, 1], back: [0, 0, -1], side: [1, 0, 0], left: [-1, 0, 0], threequarter: [0.7, 0, 0.7], backquarter: [-0.7, 0, -0.7] }[name] ?? [0, 0, 1];
+          const dir = { front: [0, 0, 1], back: [0, 0, -1], side: [1, 0, 0], left: [-1, 0, 0], rightquarter: [-0.7, 0, 0.7], threequarter: [0.7, 0, 0.7], backquarter: [-0.7, 0, -0.7] }[name] ?? [0, 0, 1];
           // view@hips, view@chest, view@hands: closer on that part
           const focus = close === "chest" ? mh.bones.get("spine_04")?.getWorldPosition(new THREE()) : close === "hands" ? mh.bones.get("hand_r").getWorldPosition(new THREE()) : close ? pelvis : null;
-          if (focus) stage.view([focus.x + dir[0] * 0.9, focus.y + 0.05, focus.z + dir[2] * 0.9], [focus.x, focus.y, focus.z]);
+          if (focus) stage.view([focus.x + dir[0] * dist, focus.y + 0.05, focus.z + dir[2] * dist], [focus.x, focus.y, focus.z]);
           else stage.view([pelvis.x + dir[0] * d, mid + 0.1, pelvis.z + dir[2] * d], [pelvis.x, mid, pelvis.z]);
           stage.renderer.render(stage.scene, stage.camera);
           return stage.renderer.domElement.toDataURL("image/png");
-        }, { view, clip, at, size });
+        }, { view, clip, at, size, dist: Number(process.env.DIST ?? 0.9) });
         writeFileSync(`${outDir}/${race}-${g}-${id}-${view.replace("@", "_")}-${clip}.png`, Buffer.from(png.split(",")[1], "base64"));
       }
       console.log(`${race} ${g} ${id}`);

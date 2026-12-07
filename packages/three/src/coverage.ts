@@ -213,7 +213,8 @@ export const COVER_TILT = 55;
 
 /**
  * Per vertex of `indices`: 1 where the garments in `over` cover it (see the file comment), else 0.
- * Vertices outside `indices`, and with `only` those it leaves at 0, stay 0.
+ * Vertices outside `indices`, and with `only` those it leaves at 0, stay 0. With `poke` (metres), a vertex that has
+ * already come out through a garment (one lies under it within `poke`) counts as covered too.
  */
 export function coveredVertices(
   positions: ArrayLike<number>,
@@ -222,6 +223,7 @@ export function coveredVertices(
   over: RayTarget,
   weld?: Uint32Array | null,
   only?: Uint8Array,
+  poke = 0,
 ): Uint8Array {
   const n = surfaceNormals(positions, indices, count, weld);
   const out = new Uint8Array(count);
@@ -236,7 +238,11 @@ export function coveredVertices(
     const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2];
     // Rays start a hair off the surface: a garment lying exactly on it (no gap at all) covers nothing.
     const e = 1e-4;
-    if (over.ray(px + nx * e, py + ny * e, pz + nz * e, nx, ny, nz, COVER_REACH) < 0) continue;
+    if (over.ray(px + nx * e, py + ny * e, pz + nz * e, nx, ny, nz, COVER_REACH) < 0) {
+      // Through a garment already (`poke`): a garment just under it, with only the skin's own thickness between.
+      if (poke > 0 && over.ray(px - nx * e, py - ny * e, pz - nz * e, -nx, -ny, -nz, poke) >= 0) out[i] = 1;
+      continue;
+    }
     // Two tangents: across the normal and the vertical (or x where the normal is vertical).
     const rx = Math.abs(ny) > 0.9 ? 1 : 0, ry = Math.abs(ny) > 0.9 ? 0 : 1;
     let ax = ny * 0 - nz * ry, ay = nz * rx - nx * 0, az = nx * ry - ny * rx;

@@ -17,6 +17,7 @@ import { MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders
 import { RayTargets, TriangleGrid, coveredVertices, surfaceNormals } from "./coverage";
 import { type ShellCache, type ShellGarment, type ShellInput, type ShellUnder, type VertexAffine, bindShells, bodySurface, boneDualQuats, boundAffine, dqsAffine, jointAffines, lbsAffine, legHold, legShare, poseShells, seamWeld, tuckLoose, vertexNeighbours } from "./shells";
 import { garmentLayer } from "./layers";
+import { type HandSkin, gloveCovers, handPart, pushOutside, wrapHands } from "./handwrap";
 import { GLSL_NOISE, GLSL_PATTERN, SKIN_PATTERNS, type SkinPatternId } from "./racepatterns";
 import { type EarFrame, type MetaHumanRace, type RaceRegion, type RegionFrame, RaceMap, earFrame, earTip, raceShapes, regionEdit, regionFrames } from "./metahumanRace";
 import { type HoldOptions, Holds, type Side } from "./hold";
@@ -835,6 +836,25 @@ interface Worn {
 }
 
 const Y: Vec3 = [0, 1, 0];
+/** Per point of `positions`: 1 if a point of `others` lies within about `cell` (the 27 grid cells round it). */
+function nearPoints(positions: ArrayLike<number>, others: ArrayLike<number>[], cell: number): Uint8Array {
+  const cells = new Set<string>();
+  for (const p of others) for (let i = 0; i < p.length; i += 3) cells.add(`${Math.floor(p[i] / cell)},${Math.floor(p[i + 1] / cell)},${Math.floor(p[i + 2] / cell)}`);
+  const out = new Uint8Array(positions.length / 3);
+  for (let i = 0; i < out.length; i++) {
+    const cx = Math.floor(positions[i * 3] / cell), cy = Math.floor(positions[i * 3 + 1] / cell), cz = Math.floor(positions[i * 3 + 2] / cell);
+    search: for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) if (cells.has(`${cx + a},${cy + b},${cz + c}`)) {
+      out[i] = 1;
+      break search;
+    }
+  }
+  return out;
+}
+
+/** How far skin may stand out through a garment at rest and still be hidden under it (coverSkin). */
+const SKIN_POKE = 0.015;
+/** The same for the head, whose ears stand out further (an ear's rim through a hood). */
+const HEAD_POKE = 0.03;
 
 /**
  * One MetaHuman: body, face and hair cards on one skeleton (the face's FACIAL_* joints hang from the
@@ -889,6 +909,9 @@ export class MetaHuman {
   private bodyIndex?: Uint32Array | Uint16Array;
   /** Per body vertex: 1 where opaque worn garments cover the skin all round (not drawn; found when the shells bind). */
   private skinCovered?: Uint8Array;
+  /** Head skin (per head mesh vertex) that the worn garments cover or that pokes through them (coverSkin). */
+  private headCovered?: Map<THREE.Mesh, Uint8Array>;
+  private readonly headIndex = new Map<THREE.Mesh, THREE.BufferAttribute>();
   /** Leg capsules that skirt-like garments are pushed out of (model space, updated every frame). */
   private readonly colliders = createColliderUniforms();
   private readonly worn = new Map<string, Worn>();
@@ -1083,15 +1106,18 @@ export class MetaHuman {
     this.bodyIndex ??= g.index!.array.slice() as Uint32Array | Uint16Array;
     const outfit = this.outfitOn && this.hasOutfit && !!this.look.cover;
     for (const m of this.outfitMeshes) m.visible = outfit;
+    this.applyHat();
     const hidden = new Set<number>();
     for (const { data } of this.worn.values()) for (const v of data.hidesBaseVertices ?? []) hidden.add(v);
     let index: Uint32Array | Uint16Array = this.bodyIndex;
     const skin = this.worn.size ? this.skinCovered : undefined;
-    if ((hidden.size || skin) && this.wearing && !outfit) {
+    if ((hidden.size || skin || this.gloves.size) && this.wearing && !outfit) {
       const inv = this.wearing.map.inverse;
       const geo = this.deformables.find((d) => d.mesh === this.bodyMesh)?.geo;
       if (geo) {
-        const hid = (i: number) => hidden.has(inv[geo[i]]) || !!skin?.[i];
+        // a glove covers the hand up to its cuff
+        const hands = [...this.worn.keys()].flatMap((n) => this.gloves.get(n) ?? []);
+        const hid = (i: number) => hidden.has(inv[geo[i]]) || !!skin?.[i] || hands.some((h) => h[i] === 1);
         const keep: number[] = [];
         for (let t = 0; t < index.length; t += 3) if (!(hid(index[t]) && hid(index[t + 1]) && hid(index[t + 2]))) keep.push(index[t], index[t + 1], index[t + 2]);
         index = Uint32Array.from(keep);
@@ -1101,6 +1127,29 @@ export class MetaHuman {
       g.setIndex(new THREE.BufferAttribute(index, 1));
     }
     g.setDrawRange(0, outfit ? this.look.cover!.covered : Infinity);
+    // The head's skin under hoods and helmets (an ear through a hood).
+    for (const def of this.deformables) {
+      const hg = def.mesh.geometry;
+      const own = this.headIndex.get(def.mesh);
+      const covered = this.worn.size && !outfit ? this.headCovered?.get(def.mesh) : undefined;
+      if (!covered) {
+        if (own && hg.index !== own) hg.setIndex(own);
+        continue;
+      }
+      if (!own) this.headIndex.set(def.mesh, hg.index!);
+      const all = (own ?? hg.index!).array;
+      const keep: number[] = [];
+      for (let t = 0; t < all.length; t += 3) if (!(covered[all[t]] && covered[all[t + 1]] && covered[all[t + 2]])) keep.push(all[t], all[t + 1], all[t + 2]);
+      hg.setIndex(new THREE.BufferAttribute(Uint32Array.from(keep), 1));
+    }
+  }
+
+  /** Under a hood or helmet (a worn garment tagged covers:hair): no scalp hair, horns, leaf hair or crest. */
+  private applyHat(): void {
+    const outfit = this.outfitOn && this.hasOutfit && !!this.look.cover;
+    const hat = !outfit && [...this.worn.values()].some(({ data }) => !!data.def.tags?.includes("covers:hair"));
+    for (const c of this.cards) if (c.kind === "hair") c.mesh.visible = !hat;
+    for (const m of this.partMeshes) if (/^(horns|leaves|crest)$/.test(m.name)) m.visible = !hat;
   }
 
   /** Card meshes of a hair glTF (this character's hair.glb or a library groom) onto the head, shaped like the rest. */
@@ -1132,6 +1181,7 @@ export class MetaHuman {
     });
     for (const c of added) this.headCards.add(c.mesh);
     this.cards.push(...added);
+    this.applyHat();
     this.shapeCards(added);
     this.placeCards();
     this.updateScalp();
@@ -1711,6 +1761,7 @@ export class MetaHuman {
       mesh.bind(this.partSkeleton, mesh.matrixWorld);
       this.partMeshes.push(mesh);
     }
+    this.applyHat();
   }
 
   /**
@@ -1772,10 +1823,25 @@ export class MetaHuman {
     const geo = this.deformables.find((d) => d.mesh === this.bodyMesh)?.geo;
     const inv = this.wearing?.map.inverse;
     const n = g.getAttribute("position").count;
+    const def = this.deformables.find((d) => d.mesh === this.bodyMesh);
+    const positions = new Float32Array(n * 3);
+    const v = new THREE.Vector3();
+    if (def) for (let i = 0; i < n; i++) v.fromBufferAttribute(g.getAttribute("position") as THREE.BufferAttribute, i).applyMatrix4(def.toModel).toArray(positions, i * 3);
+    const seeThrough = (d: MeshData) => !!d.def.tags?.some((t) => t === "sheer" || t === "cutouts" || t === "fabric:lace" || t === "solid");
     const garments = [...this.worn].map(([name, { data, mesh }]) => {
       const hidden = new Set(data.hidesBaseVertices ?? []);
+      const hide = new Uint8Array(n);
+      if (geo && inv && hidden.size) for (let i = 0; i < n; i++) if (hidden.has(inv[geo[i]])) hide[i] = 1;
+      // the hand's skin in a glove, and skin this garment alone covers all round at rest (or that pokes through it)
+      const glove = this.gloves.get(name);
+      if (glove) for (let i = 0; i < n; i++) if (glove[i]) hide[i] = 1;
+      if (def && !seeThrough(data)) {
+        const at = mesh.geometry.getAttribute("position").array as Float32Array;
+        const covered = coveredVertices(positions, bodyIndex, n, new TriangleGrid([{ positions: at, indices: data.indices }]), def.weld, nearPoints(positions, [at], 0.03), SKIN_POKE);
+        for (let i = 0; i < n; i++) if (covered[i]) hide[i] = 1;
+      }
       const hides: number[] = [];
-      if (geo && inv && hidden.size) for (let i = 0; i < n; i++) if (hidden.has(inv[geo[i]])) hides.push(i);
+      for (let i = 0; i < n; i++) if (hide[i]) hides.push(i);
       return { name, mesh, data, hides: Uint32Array.from(hides) };
     });
     return { body: this.bodyMesh, bodyIndex, garments };
@@ -1851,7 +1917,7 @@ export class MetaHuman {
     if (on === this.skinCoverOn) return;
     this.skinCoverOn = on;
     this.shellBound = null;
-    if (!on && this.skinCovered) ((this.skinCovered = undefined), this.cover());
+    if (!on && (this.skinCovered || this.headCovered)) ((this.skinCovered = this.headCovered = undefined), this.cover());
   }
   private skinCoverOn = true;
 
@@ -1872,7 +1938,7 @@ export class MetaHuman {
       setClothLayerDepth(mesh.material as THREE.Material, 0);
     }
     this.shellBound = null;
-    if (this.skinCovered) ((this.skinCovered = undefined), this.cover());
+    if (this.skinCovered || this.headCovered) ((this.skinCovered = this.headCovered = undefined), this.cover());
   }
 
   /** The pack's base body triangles (base vertex indices) and vertex neighbours. */
@@ -2002,7 +2068,8 @@ export class MetaHuman {
       }
       if (mesh.geometry.index?.array !== indices) mesh.geometry.setIndex(new THREE.BufferAttribute(indices, 1));
     }
-    this.coverSkin(layers.filter((l) => !seeThrough(l.data)).map(gridOf), layers.filter((l) => !seeThrough(l.data)).map((l) => l.data), map);
+    const opaque = layers.filter((l) => !seeThrough(l.data));
+    this.coverSkin(opaque.map(gridOf), opaque.map((l) => l.data), map, opaque.map((l) => l.positions));
   }
 
   /**
@@ -2010,10 +2077,10 @@ export class MetaHuman {
    * garment in a pose then shows the garment behind it, never bare skin. Found on the rest shells, only near the
    * garments' anchors (their base vertices, three rings wider), and kept until the shells bind again.
    */
-  private coverSkin(grids: TriangleGrid[], datas: MeshData[], map: MakeHumanMap): void {
+  private coverSkin(grids: TriangleGrid[], datas: MeshData[], map: MakeHumanMap, points: ArrayLike<number>[]): void {
     const def = this.deformables.find((d) => d.mesh === this.bodyMesh);
     const topo = this.wearing && this.topology(this.wearing.runtime);
-    this.skinCovered = undefined;
+    this.skinCovered = this.headCovered = undefined;
     if (!def || !topo || !grids.length || !this.skinCoverOn) return void this.cover();
     const near = this.anchorsOf(datas, map.count, 3);
     if (!near) return void this.cover();
@@ -2023,11 +2090,27 @@ export class MetaHuman {
     const positions = new Float32Array(n * 3);
     const v = new THREE.Vector3();
     for (let i = 0; i < n; i++) v.fromArray(local, i * 3).applyMatrix4(def.toModel).toArray(positions, i * 3);
-    const only = new Uint8Array(n);
-    for (let i = 0; i < n; i++) only[i] = near[map.inverse[def.geo[i]]];
+    // Near the garments: by their anchors, or (anchors on the pack's helper meshes, as sleeves' are) within 3 cm of one.
+    const only = nearPoints(positions, points, 0.03);
+    for (let i = 0; i < n; i++) only[i] ||= near[map.inverse[def.geo[i]]];
     const index = this.bodyIndex ?? (g.index!.array as Uint32Array);
-    const covered = coveredVertices(positions, index, n, new RayTargets(grids), def.weld, only);
+    // Skin that already pokes through a garment at rest (a MetaHuman wrist bone through a sleeve's end) is covered too.
+    const covered = coveredVertices(positions, index, n, new RayTargets(grids), def.weld, only, SKIN_POKE);
     this.skinCovered = covered.some((c) => c) ? covered : undefined;
+    // The head mesh likewise, near the garments only.
+    this.headCovered = new Map();
+    for (const hd of this.deformables) {
+      if (hd.part !== "face" || (hd.mesh.material as THREE.Material).name !== "head") continue;
+      const hl = hd.mesh.geometry.getAttribute("position").array as Float32Array;
+      const hn = hl.length / 3;
+      const hp = new Float32Array(hn * 3);
+      for (let i = 0; i < hn; i++) v.fromArray(hl, i * 3).applyMatrix4(hd.toModel).toArray(hp, i * 3);
+      const near = nearPoints(hp, points, 0.03);
+      if (!near.some((x) => x)) continue;
+      const hi = (this.headIndex.get(hd.mesh) ?? hd.mesh.geometry.index!).array;
+      const hc = coveredVertices(hp, hi, hn, new RayTargets(grids), hd.weld, near, HEAD_POKE);
+      if (hc.some((x) => x)) this.headCovered.set(hd.mesh, hc);
+    }
     this.cover();
   }
 
@@ -2127,6 +2210,8 @@ export class MetaHuman {
     const n = data.map.length;
     const out = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) out.set(from.subarray(data.map[i] * 3, data.map[i] * 3 + 3), i * 3);
+    if (this.wearing && data.def.role === "garment" && src.kind === "proxy") this.fitHeadwear(runtime, data, out);
+    if (this.wearing && data.def.role === "garment") this.wrapGlove(runtime, data, out);
     const inflate = data.def.inflate ?? 0;
     if (inflate <= 0 || data.def.role !== "garment") return out;
     let topo = INFLATE_TOPOLOGY.get(data);
@@ -2137,6 +2222,179 @@ export class MetaHuman {
     const push = smoothNormals(surfaceNormals(out, data.indices, n, topo.weld), topo.neighbours, n, topo.weld, Math.min(16, Math.round(inflate / 0.002)));
     for (let i = 0; i < n * 3; i++) out[i] += push[i] * inflate;
     return out;
+  }
+
+  /**
+   * A glove (a garment that hides the base fingertips) takes the MetaHuman hand's shape: its points on the hand go
+   * to a small height over the nearest skin of their own finger (handwrap.ts), blended out toward the cuff by how
+   * much of each point is skinned to the hand.
+   */
+  private wrapGlove(runtime: ActorRuntime, data: MeshData, out: Float32Array): void {
+    const map = this.wearing!.map;
+    const parts = map.joints.map(handPart);
+    const strongest = (joints: ArrayLike<number>, weights: ArrayLike<number>, v: number) => {
+      let best = -1, w = 0;
+      for (let k = 0; k < 4; k++) if (weights[v * 4 + k] > w) ((w = weights[v * 4 + k]), (best = joints[v * 4 + k]));
+      return best;
+    };
+    // a glove hides most of the base vertices of the finger tips
+    const hides = new Set(data.hidesBaseVertices ?? []);
+    let tips = 0, hidden = 0;
+    for (let v = 0; v < map.count; v++) {
+      const j = strongest(map.skinJoints, map.skinWeights, v);
+      if (j < 0 || !/^(thumb|index|middle|ring|pinky)_03_[lr]$/.test(map.joints[j])) continue;
+      tips++;
+      if (hides.has(v)) hidden++;
+    }
+    if (!tips || hidden < tips * 0.5) return;
+    const src = data.def.source;
+    const skin = src.kind === "proxy" ? proxySkin(runtime.proxies.get(src.proxy)!, map.skinJoints, map.skinWeights, map.joints) : { joints: map.skinJoints, weights: map.skinWeights };
+    const n = data.map.length;
+    const part = new Int16Array(n).fill(-1), amount = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const v = data.map[i];
+      let best = -1, bw = 0, sum = 0;
+      for (let k = 0; k < 4; k++) {
+        const w = skin.weights[v * 4 + k], p = parts[skin.joints[v * 4 + k]];
+        if (!(w > 0) || p < 0) continue;
+        sum += w;
+        if (w > bw) ((bw = w), (best = p));
+      }
+      part[i] = best;
+      // all the way on the hand, fading out where the cuff leaves it
+      amount[i] = THREE.MathUtils.smoothstep(sum, 0.35, 0.9);
+    }
+    const hand = this.handSkin();
+    wrapHands(out, part, amount, hand, 0.0015);
+    const wrists = (["l", "r"] as const).map((side) => {
+      const h = this.jointRest.get(`hand_${side}`)!, a = this.jointRest.get(`lowerarm_${side}`)!;
+      const d = h.clone().sub(a).normalize();
+      return { at: [h.x, h.y, h.z] as [number, number, number], dir: [d.x, d.y, d.z] as [number, number, number] };
+    });
+    const weld = seamWeld(Uint32Array.from({ length: n }, (_, i) => i), out);
+    this.gloves.set(data.def.name, gloveCovers(out, data.indices, weld, hand, wrists));
+  }
+
+  /**
+   * Helmets, hats, hoods and masks keep their own shape: what of a garment hangs on the head is not bent point by
+   * point onto the MetaHuman head (that crumpled a helmet's brim and folded a hood's opening over the face) but
+   * carried over whole, by the one affine map that takes the pack's base head onto this head (least squares over the
+   * head's base vertices), blended into the point-by-point fit where the garment leaves the head.
+   */
+  private fitHeadwear(runtime: ActorRuntime, data: MeshData, out: Float32Array): void {
+    const map = this.wearing!.map;
+    const src = data.def.source as { kind: "proxy"; proxy: string };
+    const binding = runtime.proxies.get(src.proxy)!;
+    const onHead = map.joints.map((j) => j === "head" || j.startsWith("FACIAL_"));
+    const skin = proxySkin(binding, map.skinJoints, map.skinWeights, map.joints);
+    const n = data.map.length;
+    const amount = new Float32Array(n);
+    let any = false;
+    for (let i = 0; i < n; i++) {
+      const v = data.map[i];
+      let w = 0;
+      for (let k = 0; k < 4; k++) if (onHead[skin.joints[v * 4 + k]]) w += skin.weights[v * 4 + k];
+      amount[i] = THREE.MathUtils.smoothstep(w, 0.6, 0.95);
+      any ||= amount[i] > 0;
+    }
+    if (!any) return;
+    const A = this.headAffine(runtime, map);
+    if (!A) return;
+    const pack = fitProxy(binding, runtime.basePositions);
+    for (let i = 0; i < n; i++) {
+      const t = amount[i];
+      if (!t) continue;
+      const s = data.map[i] * 3, x = pack[s], y = pack[s + 1], z = pack[s + 2];
+      for (let r = 0; r < 3; r++) {
+        const fitted = A[r * 4] * x + A[r * 4 + 1] * y + A[r * 4 + 2] * z + A[r * 4 + 3];
+        out[i * 3 + r] += (fitted - out[i * 3 + r]) * t;
+      }
+    }
+    // A MetaHuman head is no affine copy of the base one: where it is larger (the skull, the ears), the headwear is
+    // pushed out over its skin.
+    for (const def of this.deformables) {
+      if (def.part !== "face" || (def.mesh.material as THREE.Material).name !== "head") continue;
+      const g = def.mesh.geometry;
+      const local = g.getAttribute("position").array as Float32Array;
+      const count = local.length / 3;
+      const positions = new Float32Array(count * 3);
+      const v = new THREE.Vector3();
+      for (let i = 0; i < count; i++) v.fromArray(local, i * 3).applyMatrix4(def.toModel).toArray(positions, i * 3);
+      const normals = surfaceNormals(positions, g.index!.array, count);
+      pushOutside(out, amount, positions, normals, new Uint8Array(count).fill(1), 0.003);
+    }
+  }
+
+  /** The affine map (3 rows of 4) from the pack's base head to the base head as it lies on this MetaHuman now. */
+  private headAffine(runtime: ActorRuntime, map: MakeHumanMap): Float64Array | null {
+    const onHead = map.joints.map((j) => j === "head" || j.startsWith("FACIAL_"));
+    const base = this.mappedBase(map);
+    const P = runtime.basePositions;
+    // the skin only (the base mesh's eyes, teeth and helpers are not on the MetaHuman's skin)
+    const topo = this.topology(runtime);
+    if (!topo) return null;
+    const skin = new Uint8Array(map.count);
+    for (const v of topo.triangles) skin[v] = 1;
+    let pts: number[] = [];
+    for (let v = 0; v < map.count; v++) {
+      let w = 0;
+      for (let k = 0; k < 4; k++) if (onHead[map.skinJoints[v * 4 + k]]) w += map.skinWeights[v * 4 + k];
+      if (w >= 0.95 && skin[v]) pts.push(v);
+    }
+    const solve = (vs: number[]) => {
+      const M = new Float64Array(16), B = new Float64Array(12);
+      for (const v of vs) {
+        const p = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2], 1];
+        for (let a = 0; a < 4; a++) {
+          for (let b = 0; b < 4; b++) M[a * 4 + b] += p[a] * p[b];
+          for (let r = 0; r < 3; r++) B[r * 4 + a] += p[a] * base[v * 3 + r];
+        }
+      }
+      const inv = new THREE.Matrix4().fromArray(Array.from(M)).invert().toArray(); // M is symmetric: row or column order alike
+      const A = new Float64Array(12);
+      for (let r = 0; r < 3; r++) for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) A[r * 4 + a] += inv[a * 4 + b] * B[r * 4 + b];
+      return A;
+    };
+    const error = (A: Float64Array, v: number) => {
+      let d = 0;
+      for (let r = 0; r < 3; r++) d += (A[r * 4] * P[v * 3] + A[r * 4 + 1] * P[v * 3 + 1] + A[r * 4 + 2] * P[v * 3 + 2] + A[r * 4 + 3] - base[v * 3 + r]) ** 2;
+      return Math.sqrt(d);
+    };
+    // Least squares, twice more without the points it fits worst: a few base vertices lie nowhere near the head on
+    // the MetaHuman (unmapped ones at the origin) and would tilt the whole fit.
+    let A: Float64Array | null = null;
+    for (let pass = 0; pass < 3; pass++) {
+      if (pts.length < 12) return A;
+      A = solve(pts);
+      const errs = pts.map((v) => error(A!, v));
+      const limit = Math.max(0.01, 3 * [...errs].sort((a, b) => a - b)[Math.floor(errs.length / 2)]);
+      pts = pts.filter((_, i) => errs[i] <= limit);
+    }
+    return A;
+  }
+
+  /** Gloves worn (wrapGlove) and per body render vertex whether one covers it (the hand's skin under it is not drawn). */
+  private readonly gloves = new Map<string, Uint8Array>();
+
+  /** The hands' skin now (model space), for wrapGlove. */
+  private handSkin(): HandSkin {
+    const g = this.bodyMesh.geometry;
+    const def = this.deformables.find((d) => d.mesh === this.bodyMesh)!;
+    const pos = g.getAttribute("position") as THREE.BufferAttribute;
+    const si = g.getAttribute("skinIndex"), sw = g.getAttribute("skinWeight");
+    const names = this.bodyMesh.skeleton.bones.map((b) => handPart(b.name));
+    const count = pos.count;
+    const positions = new Float32Array(count * 3), part = new Int16Array(count).fill(-1);
+    const v = new THREE.Vector3();
+    for (let i = 0; i < count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(def.toModel).toArray(positions, i * 3);
+      let best = -1, w = 0;
+      for (let k = 0; k < 4; k++) if (sw.getComponent(i, k) > w) ((w = sw.getComponent(i, k)), (best = si.getComponent(i, k)));
+      part[i] = best < 0 ? -1 : names[best];
+    }
+    // the whole body's triangles (this.bodyIndex: before any are hidden under garments)
+    const normals = surfaceNormals(positions, this.bodyIndex ?? g.index!.array, count);
+    return { positions, normals, part };
   }
 
   private garmentMesh(runtime: ActorRuntime, map: MakeHumanMap, data: MeshData, base: Float32Array): THREE.SkinnedMesh {
