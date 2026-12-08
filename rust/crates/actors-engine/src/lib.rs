@@ -1038,6 +1038,7 @@ fn skin_mesh(md: &MeshData, shape: &ActorShape, hidden: &HashSet<u32>, m: Materi
         albedo: m.albedo,
         maps,
         morphs: Vec::new(),
+        material: md.name().to_owned(),
     })
 }
 
@@ -1221,5 +1222,6 @@ fn part_mesh(p: &PartMesh, m: Material, lift: f32) -> SkinMesh {
         albedo: m.albedo,
         maps,
         morphs: Vec::new(),
+        material: p.name.clone(),
     }
 }
