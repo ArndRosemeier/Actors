@@ -5,7 +5,7 @@
 import * as THREE from "three";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import type { Clip } from "@actors/core";
-import type { MetaHuman } from "./metahuman";
+import { SKIN_MIN_ROUGHNESS, type MetaHuman } from "./metahuman";
 import { garmentLayer } from "./layers";
 
 /** Sidecar of a garment glb (`garments/<id>.json`). */
@@ -78,6 +78,42 @@ function drawable(t: THREE.Texture): THREE.Texture {
   out.wrapT = t.wrapT;
   out.repeat.copy(t.repeat);
   out.colorSpace = t.colorSpace;
+  out.flipY = t.flipY;
+  return out;
+}
+
+/**
+ * A copy of a roughness map (glTF: roughness in green) whose roughness is at least `min`, as a canvas texture. Pixels
+ * come from the texture's data or, for an image, by drawing it.
+ */
+function flooredRoughness(t: THREE.Texture, min: number): THREE.Texture {
+  const img = t.image as { data?: ArrayLike<number>; width: number; height: number } | undefined;
+  if (!img?.width || typeof document === "undefined") throw new Error("skin roughness: the map has no pixels to floor");
+  const canvas = document.createElement("canvas");
+  canvas.width = img.width;
+  canvas.height = img.height;
+  const ctx = canvas.getContext("2d")!;
+  let px: Uint8ClampedArray;
+  if (img.data) {
+    px = new Uint8ClampedArray(img.width * img.height * 4);
+    const channels = img.data.length / (img.width * img.height);
+    for (let i = 0; i < img.width * img.height; i++)
+      for (let c = 0; c < 4; c++) px[i * 4 + c] = c < channels ? img.data[i * channels + c] : 255;
+  } else {
+    ctx.drawImage(t.image as CanvasImageSource, 0, 0);
+    px = ctx.getImageData(0, 0, img.width, img.height).data;
+  }
+  const floor = Math.round(min * 255);
+  for (let i = 0; i < px.length; i += 4) {
+    px[i + 1] = Math.max(px[i + 1], floor);
+    px[i + 3] = 255;
+  }
+  ctx.putImageData(new ImageData(px, img.width, img.height), 0, 0);
+  const out = new THREE.CanvasTexture(canvas);
+  out.wrapS = t.wrapS;
+  out.wrapT = t.wrapT;
+  out.repeat.copy(t.repeat);
+  out.colorSpace = THREE.NoColorSpace;
   out.flipY = t.flipY;
   return out;
 }
@@ -936,6 +972,20 @@ export async function exportMetaHumanForGame(mh: MetaHuman, options: GameExportO
         texture.dispose();
       }
     }
+    // Skin as the viewer's skin shader draws it: no part glossier than SKIN_MIN_ROUGHNESS (MetaHuman's body map is
+    // black, a mirror, on the hands and feet; engines read the map as it is).
+    const all = characterMesh.material as THREE.Material[];
+    all.forEach((m, i) => {
+      const std = m as THREE.MeshStandardMaterial;
+      // (by name: a clone does not keep the skin shader's program key)
+      if ((std.name !== "skin_body" && std.name !== "head") || !std.roughnessMap) return;
+      const copy = swapped.includes(std) ? std : std.clone();
+      const shared = copy.metalnessMap === copy.roughnessMap;
+      copy.roughnessMap = flooredRoughness(std.roughnessMap!, SKIN_MIN_ROUGHNESS);
+      if (shared) copy.metalnessMap = copy.roughnessMap;
+      copy.roughness = Math.max(copy.roughness, SKIN_MIN_ROUGHNESS);
+      if (copy !== std) (all[i] = copy), swapped.push(copy);
+    });
     character = await glb(rigScene(rig, characterMesh), animations);
     for (const m of swapped) ((m as THREE.MeshStandardMaterial).map?.dispose(), m.dispose());
     characterMesh.geometry.dispose();
