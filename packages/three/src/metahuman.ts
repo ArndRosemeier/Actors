@@ -3268,6 +3268,13 @@ function weldedNormals(index: ArrayLike<number>, pos: Float32Array, weld: Uint32
   return n;
 }
 
+/**
+ * The least roughness skin shows. MetaHuman's roughness maps make lips and lower eyelids very glossy and are black
+ * (a mirror) on the body's hands and feet; the viewer floors it in the skin shader, the game export in the map
+ * (`exportMetaHumanForGame`), so engines without the skin shader see the same skin.
+ */
+export const SKIN_MIN_ROUGHNESS = 0.45;
+
 /** Authored normals plus the change of the welded normals since the rest shape (keeps hard edges and baked detail). */
 /**
  * Skin (head and body): MetaHuman's roughness map makes lips and the lower eyelids very glossy, which UE's dual-lobe
@@ -3305,7 +3312,7 @@ function skinShader(mat: THREE.MeshStandardMaterial, g: THREE.BufferGeometry, pa
         `#include <map_fragment>\nif ( uPattern.x > 0.5 ) diffuseColor.rgb = skinPattern( diffuseColor.rgb, ${lips}, 0.0 );` +
           (head ? "\ndiffuseColor.rgb = mix( diffuseColor.rgb, scalpColour, 0.85 * vHairCover );" : ""),
       )
-      .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = max( roughnessFactor, 0.45 );\nif ( sp_rough >= 0.0 ) roughnessFactor = sp_rough;")
+      .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>\nroughnessFactor = max( roughnessFactor, ${SKIN_MIN_ROUGHNESS.toFixed(3)} );\nif ( sp_rough >= 0.0 ) roughnessFactor = sp_rough;`)
       .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nif ( sp_height != 0.0 ) normal = h_bumpNormal( -vViewPosition, normal, sp_height, gl_FrontFacing ? 1.0 : -1.0 );")
       .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += sp_emit;");
     if (head) sh.uniforms.scalpColour = scalp;
