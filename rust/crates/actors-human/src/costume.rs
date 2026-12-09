@@ -162,6 +162,18 @@ impl<'a> Body<'a> {
     fn bone(&self, name: &str) -> i32 {
         self.b.skeleton.names.iter().position(|x| x == name).unwrap_or(0) as i32
     }
+    fn has(&self, name: &str) -> bool {
+        self.b.skeleton.names.iter().any(|x| x == name)
+    }
+    /// Upper-chest bone: `spine_05` on 5-spine (MetaHuman `GAME_JOINTS`) skeletons,
+    /// `spine_03` on 3-spine (MakeHuman) skeletons.
+    fn upper_chest(&self) -> &'static str {
+        if self.has("spine_05") {
+            "spine_05"
+        } else {
+            "spine_03"
+        }
+    }
     fn head(&self, name: &str) -> Vec3 {
         self.b.skeleton.heads[self.bone(name) as usize]
     }
@@ -420,12 +432,13 @@ fn eye_holes(f: Vec3, rx: f64, ry: f64) -> f64 {
 
 fn build_mask(bd: &Body, style: &str, out: &mut Builder) {
     let (head, neck) = (bd.bone("head"), bd.bone("neck_01"));
+    let neck2 = bd.has("neck_02").then(|| bd.bone("neck_02"));
     let neck_base = bd.head("neck_01");
-    let spine = bd.bone("spine_03");
+    let spine = bd.bone(bd.upper_chest());
     // The head and neck, and the top of the back the neck's edge runs over.
     let on_head = |v: usize| {
         let d = bd.dom[v];
-        d == head || d == neck || (d == spine && bd.b.positions[v * 3 + 1] as f64 > neck_base[1] - 0.05)
+        d == head || d == neck || neck2 == Some(d) || (d == spine && bd.b.positions[v * 3 + 1] as f64 > neck_base[1] - 0.05)
     };
     let k = bd.ipd;
     if style == "domino" || style == "bandit" {
@@ -533,9 +546,10 @@ fn waist_y(bd: &Body) -> f64 {
 
 fn torso_pick<'a>(bd: &'a Body<'a>) -> impl Fn(usize) -> bool + 'a {
     let (head, neck) = (bd.bone("head"), bd.bone("neck_01"));
+    let neck2 = bd.has("neck_02").then(|| bd.bone("neck_02"));
     move |v| {
         let d = bd.dom[v];
-        d >= 0 && !is_arm(bd.name(d)) && d != head && d != neck
+        d >= 0 && !is_arm(bd.name(d)) && d != head && d != neck && neck2 != Some(d)
     }
 }
 
@@ -608,7 +622,7 @@ fn build_belt(bd: &Body, style: &str, belt: &mut Builder, buckle: &mut Builder) 
 }
 
 fn build_emblem(bd: &Body, c: &CostumeParts, plate: &mut Builder, rim: &mut Builder) {
-    let (s3, nk) = (bd.head("spine_03"), bd.head("neck_01"));
+    let (s3, nk) = (bd.head(bd.upper_chest()), bd.head("neck_01"));
     let (cx, cy) = (0.0, lerp(s3[1], nk[1], 0.3));
     let half = (0.075 + 0.055 * c.emblem_size.clamp(0.0, 1.0)) * (bd.height / 1.75);
     let chest = s3[2];
@@ -691,7 +705,7 @@ struct Cand {
 fn cape_grid(bd: &Body, style: &str) -> CapeGrid {
     let k = bd.height / 1.75;
     // The axis the cape wraps round: the middle of the chest (the spine's joints lie near the back).
-    let z_a = bd.head("spine_03")[2] + 0.07 * k;
+    let z_a = bd.head(bd.upper_chest())[2] + 0.07 * k;
     let shoulder_y = bd.head("upperarm_l")[1];
     let neck_head = bd.head("neck_01");
     // The body the cape rests on: torso, hips, legs and the tops of the shoulders.
@@ -707,7 +721,7 @@ fn cape_grid(bd: &Body, style: &str) -> CapeGrid {
         }
         let p = bd.at(v);
         // The neck's weights reach down over the trapezius: keep those, not the neck itself.
-        if name == "neck_01" && p[1] > neck_head[1] + 0.01 * k {
+        if (name == "neck_01" || name == "neck_02") && p[1] > neck_head[1] + 0.01 * k {
             continue;
         }
         if name.starts_with("upperarm") && p[1] < shoulder_y - 0.03 * k {
@@ -862,7 +876,7 @@ fn cape_weights(bd: &Body, s: f64, v: f64, bone_base: usize) -> Weights {
     // Rows: the link and its nearer neighbour.
     let link = |chain: usize, k: usize| (bone_base + chain * CAPE_LINKS + k) as u16;
     let mut w = WMap::default();
-    let spine = bd.bone("spine_03") as u16;
+    let spine = bd.bone(bd.upper_chest()) as u16;
     let clav = bd.bone(if s > 0.0 { "clavicle_l" } else { "clavicle_r" }) as u16;
     if v <= LINK_V[0] {
         // The top band rides on the upper back and shoulders, blending into the first links.
@@ -902,6 +916,7 @@ fn build_cape(bd: &Body, c: &CostumeParts, outer: &mut Builder, lining: &mut Bui
     let g = cape_grid(bd, &c.cape);
     let (cols, rows) = (g.cols, g.rows);
     let k = bd.height / 1.75;
+    let chest = bd.upper_chest();
     // Bones: three chains down the back, parented to the upper spine.
     let mut bones = Vec::new();
     for (ci, side) in CAPE_CHAINS.iter().enumerate() {
@@ -911,7 +926,7 @@ fn build_cape(bd: &Body, c: &CostumeParts, outer: &mut Builder, lining: &mut Bui
             let p = g.p[i * cols + j];
             bones.push(PartBone {
                 name: format!("cape_{side}_{}", l + 1),
-                parent: if l > 0 { format!("cape_{side}_{l}") } else { "spine_03".into() },
+                parent: if l > 0 { format!("cape_{side}_{l}") } else { chest.into() },
                 head: [p[0] as f32, p[1] as f32, p[2] as f32],
             });
         }
@@ -978,13 +993,14 @@ fn build_cape(bd: &Body, c: &CostumeParts, outer: &mut Builder, lining: &mut Bui
 fn build_collar(bd: &Body, style: &str, outer: &mut Builder, lining: &mut Builder) {
     let k = bd.height / 1.75;
     let nk = bd.head("neck_01");
-    let (spine, neck) = (bd.bone("spine_03") as u16, bd.bone("neck_01") as u16);
+    let chest = bd.upper_chest();
+    let (spine, neck) = (bd.bone(chest) as u16, bd.bone("neck_01") as u16);
     let z_n = nk[2];
     // Neck reach per direction just above the neck base.
     let mut cand: Vec<(f64, f64)> = Vec::new();
     for v in 0..bd.n {
         let d = bd.dom[v];
-        if d < 0 || (bd.name(d) != "neck_01" && bd.name(d) != "spine_03") {
+        if d < 0 || (bd.name(d) != "neck_01" && bd.name(d) != "neck_02" && bd.name(d) != chest) {
             continue;
         }
         let p = bd.at(v);
@@ -1106,4 +1122,190 @@ pub fn build_costume(body: &PartsBody, c: &CostumeParts, bone_base: usize) -> Ve
         done(rim, "emblem-rim", PartKind::Cloth, Some(c.rim_color));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actors_core::FittedSkeleton;
+
+    fn make_skeleton(five_spine: bool) -> FittedSkeleton {
+        let mut joints: Vec<(&str, i32, Vec3)> = vec![
+            ("pelvis", -1, [0.0, 0.92, 0.0]),
+            ("spine_01", 0, [0.0, 1.02, 0.0]),
+            ("spine_02", 1, [0.0, 1.12, 0.0]),
+            ("spine_03", 2, [0.0, 1.22, 0.0]),
+        ];
+        let chest_idx = if five_spine {
+            joints.push(("spine_04", 3, [0.0, 1.32, 0.0]));
+            joints.push(("spine_05", 4, [0.0, 1.42, 0.0]));
+            5
+        } else {
+            3
+        };
+        let neck_idx = joints.len() as i32;
+        joints.push(("neck_01", chest_idx, [0.0, 1.50, 0.0]));
+        let head_parent = if five_spine {
+            joints.push(("neck_02", neck_idx, [0.0, 1.56, 0.0]));
+            neck_idx + 1
+        } else {
+            neck_idx
+        };
+        joints.push(("head", head_parent, [0.0, 1.63, 0.0]));
+        let cl_l = joints.len() as i32;
+        joints.push(("clavicle_l", chest_idx, [0.08, 1.44, 0.0]));
+        joints.push(("upperarm_l", cl_l, [0.18, 1.42, 0.0]));
+        let cl_r = joints.len() as i32;
+        joints.push(("clavicle_r", chest_idx, [-0.08, 1.44, 0.0]));
+        joints.push(("upperarm_r", cl_r, [-0.18, 1.42, 0.0]));
+        let th_l = joints.len() as i32;
+        joints.push(("thigh_l", 0, [0.10, 0.88, 0.0]));
+        let cf_l = joints.len() as i32;
+        joints.push(("calf_l", th_l, [0.10, 0.48, 0.0]));
+        joints.push(("foot_l", cf_l, [0.10, 0.08, 0.0]));
+
+        let n = joints.len();
+        FittedSkeleton {
+            names: joints.iter().map(|(name, _, _)| (*name).to_string()).collect(),
+            parents: joints.iter().map(|(_, p, _)| *p).collect(),
+            heads: joints.iter().map(|(_, _, h)| *h).collect(),
+            tails: joints.iter().map(|(_, _, h)| [h[0], h[1] + 0.08, h[2]]).collect(),
+            world_rotations: vec![[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]; n],
+            local_positions: vec![[0.0, 0.0, 0.0]; n],
+            local_rotations: vec![[0.0, 0.0, 0.0, 1.0]; n],
+        }
+    }
+
+    struct TestMesh {
+        pos: Vec<f32>,
+        nrm: Vec<f32>,
+        tris: Vec<u32>,
+        joints: Vec<u16>,
+        weights: Vec<f32>,
+        uvs: Vec<f32>,
+        is_body: Vec<u8>,
+    }
+
+    fn make_body_mesh(sk: &FittedSkeleton) -> TestMesh {
+        // Simple closed cylinder torso+neck from y=0.0 to y=1.75 so cape, collar and emblem all build.
+        let rings = 36usize;
+        let segs = 24usize;
+        let mut pos = Vec::new();
+        let mut nrm = Vec::new();
+        let mut joints = Vec::new();
+        let mut weights = Vec::new();
+        let mut uvs = Vec::new();
+        let mut is_body = Vec::new();
+        let find = |n: &str| sk.names.iter().position(|x| x == n).unwrap() as u16;
+        let chest = if sk.names.iter().any(|x| x == "spine_05") { find("spine_05") } else { find("spine_03") };
+        let pelvis = find("pelvis");
+        let neck = find("neck_01");
+        let head = find("head");
+        for iy in 0..=rings {
+            let y = 1.75 * iy as f64 / rings as f64;
+            let (rx, rz) = if y > 1.56 {
+                (0.09, 0.10)
+            } else if y > 1.46 {
+                (0.06, 0.06)
+            } else {
+                (0.18, 0.12)
+            };
+            let bone = if y > 1.58 {
+                head
+            } else if y > 1.47 {
+                neck
+            } else if y > 1.25 {
+                chest
+            } else {
+                pelvis
+            };
+            for ia in 0..segs {
+                let a = ia as f64 * 2.0 * PI / segs as f64;
+                let (nx, nz) = (a.cos(), a.sin());
+                pos.extend_from_slice(&[(nx * rx) as f32, y as f32, (nz * rz) as f32]);
+                nrm.extend_from_slice(&[nx as f32, 0.0, nz as f32]);
+                joints.extend_from_slice(&[bone, 0, 0, 0]);
+                weights.extend_from_slice(&[1.0, 0.0, 0.0, 0.0]);
+                uvs.extend_from_slice(&[ia as f32 / segs as f32, iy as f32 / rings as f32]);
+                is_body.push(1);
+            }
+        }
+        let mut tris = Vec::new();
+        for iy in 0..rings {
+            for ia in 0..segs {
+                let a = (iy * segs + ia) as u32;
+                let b = (iy * segs + (ia + 1) % segs) as u32;
+                let c = ((iy + 1) * segs + ia) as u32;
+                let d = ((iy + 1) * segs + (ia + 1) % segs) as u32;
+                tris.extend_from_slice(&[a, b, c, b, d, c]);
+            }
+        }
+        TestMesh { pos, nrm, tris, joints, weights, uvs, is_body }
+    }
+
+    #[test]
+    fn five_spine_costume_anchors_cape_collar_and_emblem_to_spine_05() {
+        let sk5 = make_skeleton(true);
+        let m = make_body_mesh(&sk5);
+        let body = PartsBody {
+            positions: &m.pos,
+            normals: &m.nrm,
+            triangles: m.tris,
+            joints: m.joints,
+            weights: m.weights,
+            uvs: m.uvs,
+            is_body: m.is_body,
+            skeleton: &sk5,
+            eyes: [[0.032, 1.66, 0.09], [-0.032, 1.66, 0.09]],
+            ear_mid: [0.0, 1.65, 0.0],
+            mouth: [0.0, 1.59, 0.09],
+        };
+        let cfg = CostumeParts {
+            cape: "classic".into(),
+            collar: "standing".into(),
+            emblem: "shield".into(),
+            symbol: "bolt".into(),
+            ..Default::default()
+        };
+
+        let parts = build_costume(&body, &cfg, sk5.len());
+        let cape = parts.iter().find(|p| p.name == "cape").expect("cape part");
+        let roots: Vec<&str> = cape.bones.iter().filter(|b| b.name.ends_with("_1")).map(|b| b.parent.as_str()).collect();
+        assert_eq!(roots, vec!["spine_05", "spine_05", "spine_05"]);
+
+        let spine_05 = sk5.names.iter().position(|n| n == "spine_05").unwrap() as u16;
+        let spine_03 = sk5.names.iter().position(|n| n == "spine_03").unwrap() as u16;
+        assert!(cape.joints.contains(&spine_05), "cape/collar top should skin to spine_05");
+        assert!(!cape.joints.contains(&spine_03), "5-spine cape/collar must not fall back to spine_03");
+
+        let emblem = parts.iter().find(|p| p.name == "emblem").expect("emblem part");
+        assert!(!emblem.positions.is_empty());
+        let avg_y: f32 = emblem.positions.as_chunks::<3>().0.iter().map(|p| p[1]).sum::<f32>() / (emblem.positions.len() / 3) as f32;
+        assert!(avg_y > 1.38 && avg_y < 1.50, "emblem should sit near spine_05..neck_01, got y={avg_y}");
+    }
+
+    #[test]
+    fn three_spine_costume_preserves_spine_03_anchor() {
+        let sk3 = make_skeleton(false);
+        let m = make_body_mesh(&sk3);
+        let body = PartsBody {
+            positions: &m.pos,
+            normals: &m.nrm,
+            triangles: m.tris,
+            joints: m.joints,
+            weights: m.weights,
+            uvs: m.uvs,
+            is_body: m.is_body,
+            skeleton: &sk3,
+            eyes: [[0.032, 1.66, 0.09], [-0.032, 1.66, 0.09]],
+            ear_mid: [0.0, 1.65, 0.0],
+            mouth: [0.0, 1.59, 0.09],
+        };
+        let cfg = CostumeParts { cape: "classic".into(), collar: "standing".into(), ..Default::default() };
+
+        let parts = build_costume(&body, &cfg, sk3.len());
+        let cape = parts.iter().find(|p| p.name == "cape").expect("cape part");
+        let roots: Vec<&str> = cape.bones.iter().filter(|b| b.name.ends_with("_1")).map(|b| b.parent.as_str()).collect();
+        assert_eq!(roots, vec!["spine_03", "spine_03", "spine_03"]);
+    }
 }

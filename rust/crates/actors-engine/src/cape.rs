@@ -35,7 +35,7 @@ pub struct CapeRig {
     pub chains: Vec<Vec<usize>>,
     /// Bind position (model space) of each chain's hem, below its last bone.
     pub tips: Vec<Vec3>,
-    /// The joint the chains hang from (`spine_03`).
+    /// The joint the chains hang from (`spine_05` on 5-spine skeletons, `spine_03` on 3-spine).
     pub anchor: usize,
     /// The simulated cloth in the bind pose (model space): a row per link head, then the hem.
     grid: Vec<[Vec3; COLS]>,
@@ -187,12 +187,12 @@ impl CapeRig {
         // The torso in bands from below the hips up to the neck, each riding the joints at its
         // ends, and each band in five strips side by side (the torso is wide and flat).
         let mut levels = vec![(pelvis, pos(pelvis).y - 0.14 * scale)];
-        for n in ["pelvis", "spine_01", "spine_02", "spine_03", "neck_01"] {
+        for n in ["pelvis", "spine_01", "spine_02", "spine_03", "spine_04", "spine_05", "neck_01"] {
             if let Some(j) = find(n) {
                 levels.push((j, pos(j).y));
             }
         }
-        let torso: Vec<Vec3> = ["pelvis", "spine_01", "spine_02", "spine_03", "clavicle_l", "clavicle_r"]
+        let torso: Vec<Vec3> = ["pelvis", "spine_01", "spine_02", "spine_03", "spine_04", "spine_05", "clavicle_l", "clavicle_r"]
             .iter()
             .filter_map(|n| find(n))
             .flat_map(|j| by_joint[j].iter().copied())
@@ -232,6 +232,9 @@ impl CapeRig {
         if let (Some(neck), Some(head)) = (find("neck_01"), find("head")) {
             let axis = (pos(head) - pos(neck)).normalize_or(Vec3::Y);
             capsules.extend(fit_capsule(neck, &g[neck], &by_joint[neck], axis));
+            if let Some(neck2) = find("neck_02") {
+                capsules.extend(fit_capsule(neck2, &g[neck2], &by_joint[neck2], axis));
+            }
             capsules.extend(fit_capsule(head, &g[head], &by_joint[head], axis));
         }
         for s in ["l", "r"] {
@@ -288,7 +291,7 @@ fn pose(model: &AnimatedModel, clip: &AnimationClip, t: f32, skip: &[bool], drif
         let local = Mat4::from_scale_rotation_translation(sc, rot, tr);
         g[j] = match sk.parents[j] {
             Some(p) if p < j => g[p] * local,
-            _ => Mat4::from_translation(-drift * t) * local,
+            _ => Mat4::from_translation(-drift * t) * sk.root_transforms.get(j).copied().unwrap_or(Mat4::IDENTITY) * local,
         };
     }
     g
@@ -872,4 +875,112 @@ pub fn cape_sink(model: &AnimatedModel, rig: &CapeRig, clip: usize, time: f32) -
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::anim::{AnimatedModel, Skeleton, SkinMesh};
+
+    #[test]
+    fn cape_rig_supports_five_spine_metahuman_skeleton() {
+        let base_joints: &[(&str, Option<usize>, Vec3)] = &[
+            ("pelvis", None, Vec3::new(0.0, 0.92, 0.0)),
+            ("spine_01", Some(0), Vec3::new(0.0, 1.02, 0.0)),
+            ("spine_02", Some(1), Vec3::new(0.0, 1.12, 0.0)),
+            ("spine_03", Some(2), Vec3::new(0.0, 1.22, 0.0)),
+            ("spine_04", Some(3), Vec3::new(0.0, 1.32, 0.0)),
+            ("spine_05", Some(4), Vec3::new(0.0, 1.42, 0.0)),
+            ("neck_01", Some(5), Vec3::new(0.0, 1.50, 0.0)),
+            ("neck_02", Some(6), Vec3::new(0.0, 1.56, 0.0)),
+            ("head", Some(7), Vec3::new(0.0, 1.63, 0.0)),
+        ];
+        let mut joint_names: Vec<String> = base_joints.iter().map(|(n, _, _)| (*n).to_string()).collect();
+        let mut parents: Vec<Option<usize>> = base_joints.iter().map(|(_, p, _)| *p).collect();
+        let mut world_pos: Vec<Vec3> = base_joints.iter().map(|(_, _, p)| *p).collect();
+
+        let spine_05 = 5usize;
+        for (ci, side) in actors_human::costume::CAPE_CHAINS.iter().enumerate() {
+            let x = (ci as f32 - 1.0) * 0.14;
+            for link in 1..=actors_human::costume::CAPE_LINKS {
+                let parent = if link == 1 { spine_05 } else { joint_names.len() - 1 };
+                joint_names.push(format!("cape_{side}_{link}"));
+                parents.push(Some(parent));
+                world_pos.push(Vec3::new(x, 1.38 - link as f32 * 0.16, -0.16));
+            }
+        }
+        let n = joint_names.len();
+        let bind_local: Vec<(Vec3, Quat, Vec3)> = (0..n)
+            .map(|i| {
+                let p = parents[i].map_or(Vec3::ZERO, |pi| world_pos[pi]);
+                (world_pos[i] - p, Quat::IDENTITY, Vec3::ONE)
+            })
+            .collect();
+        let inverse_bind: Vec<Mat4> = world_pos.iter().map(|&p| Mat4::from_translation(-p)).collect();
+
+        // Populate vertices on spine_04, spine_05, and neck_02 so band/neck capsules fit.
+        let mut positions = Vec::new();
+        let mut normals = Vec::new();
+        let mut uvs = Vec::new();
+        let mut joints = Vec::new();
+        let mut weights = Vec::new();
+        for (j, y_lo, y_hi, rx, rz) in [
+            (0usize, 0.80f32, 0.95f32, 0.17f32, 0.11f32),
+            (1, 0.96, 1.08, 0.16, 0.10),
+            (2, 1.08, 1.18, 0.17, 0.11),
+            (3, 1.18, 1.28, 0.18, 0.12),
+            (4, 1.28, 1.38, 0.19, 0.12),
+            (5, 1.38, 1.48, 0.20, 0.12),
+            (6, 1.49, 1.55, 0.06, 0.06),
+            (7, 1.55, 1.62, 0.06, 0.06),
+            (8, 1.62, 1.76, 0.09, 0.10),
+        ] {
+            for iy in 0..4 {
+                let y = y_lo + (y_hi - y_lo) * iy as f32 / 3.0;
+                for ia in 0..24 {
+                    let a = ia as f32 * std::f32::consts::TAU / 24.0;
+                    positions.push(Vec3::new(a.cos() * rx, y, a.sin() * rz));
+                    normals.push(Vec3::new(a.cos(), 0.0, a.sin()));
+                    uvs.push([0.0, 0.0]);
+                    joints.push([j as u16, 0, 0, 0]);
+                    weights.push([1.0, 0.0, 0.0, 0.0]);
+                }
+            }
+        }
+        let mesh = SkinMesh {
+            positions,
+            normals,
+            uvs,
+            colors: Vec::new(),
+            joints,
+            weights,
+            indices: Vec::new(),
+            albedo: None,
+            maps: Default::default(),
+            double_sided: false,
+            material: "body".into(),
+            morphs: Vec::new(),
+        };
+        let model = AnimatedModel {
+            skeleton: Skeleton {
+                joint_names,
+                parents,
+                inverse_bind,
+                joint_node_indices: (0..n).collect(),
+                root_transforms: vec![Mat4::IDENTITY; n],
+            },
+            bind_local,
+            meshes: vec![mesh],
+            clips: Vec::new(),
+            morph_targets: Vec::new(),
+        };
+
+        let rig = CapeRig::of(&model).expect("CapeRig::of should succeed on 5-spine skeleton");
+        assert_eq!(rig.anchor, spine_05, "cape anchor should resolve to spine_05");
+        assert_eq!(rig.chains.len(), 3);
+        // Capsules should include upper-spine bands (spine_04=4, spine_05=5) and neck_02=7.
+        assert!(rig.capsules.iter().any(|c| c.ja == 4 || c.jb == 4), "missing spine_04 torso capsules");
+        assert!(rig.capsules.iter().any(|c| c.ja == 5 || c.jb == 5), "missing spine_05 torso capsules");
+        assert!(rig.capsules.iter().any(|c| c.ja == 7 && c.jb == 7), "missing neck_02 capsule");
+    }
 }
