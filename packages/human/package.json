@@ -10,6 +10,6 @@
     "./worker": "./src/worker.ts"
   },
   "dependencies": {
-    "@actors/core": "0.55.1"
+    "@actors/core": "0.55.2"
   }
 }
