@@ -5,12 +5,15 @@ import { EMBLEM_SHAPES, EMBLEM_SYMBOLS, emblemTexture, plateDistance } from "./e
 import { Human } from "./human";
 import { partsBody, buildParts, type PartsConfig } from "./parts";
 
+// Over 100 ms: the slow suite (ACTORS_SLOW=1 npm test). Arnd: a fast test finishes in 100 ms or less.
+const SLOW = process.env.ACTORS_SLOW === "1";
+
 const MANIFEST = new URL("../../../apps/viewer/public/packs/human/manifest.json", import.meta.url).pathname;
 const white: [number, number, number] = [1, 1, 1];
 const full: CostumeParts = { cape: "classic", collar: "flared", capeColor: white, liningColor: white, mask: "cowl", maskColor: white, belt: "utility", beltColor: white, buckleColor: white, emblem: "shield", symbol: "bolt", emblemSize: 0.5, rimColor: white };
 
 describe("emblem", () => {
-  it("paints every shape and symbol, and the plate outline encloses the centre", () => {
+  it.skipIf(!SLOW)("paints every shape and symbol, and the plate outline encloses the centre", () => {
     for (const shape of EMBLEM_SHAPES.filter((s) => s !== "none"))
       for (const symbol of EMBLEM_SYMBOLS) {
         const t = emblemTexture({ shape, symbol, plate: [0.8, 0.1, 0.1], ink: [1, 0.9, 0.2] }, 32);

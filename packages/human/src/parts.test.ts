@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { type PartsBody, type PartsConfig, beardCoverage, beardPaint, buildParts, hasParts } from "./parts";
 
+// Over 100 ms: the slow suite (ACTORS_SLOW=1 npm test). Arnd: a fast test finishes in 100 ms or less.
+const SLOW = process.env.ACTORS_SLOW === "1";
+
 /** A synthetic body: a head sphere on a cylinder trunk, skinned to head / pelvis. */
 function body(): PartsBody {
   const pos: number[] = [], nrm: number[] = [], tri: number[] = [], bone: number[] = [];
@@ -92,7 +95,7 @@ describe("race parts", () => {
     expect(horns.anchors).toBeUndefined();
   });
 
-  it("roots beards on the lower front of the face and is deterministic", () => {
+  it.skipIf(!SLOW)("roots beards on the lower front of the face and is deterministic", () => {
     const a = buildParts(body(), { ...NONE, beard: "full" })[0];
     expect(a.kind).toBe("hair");
     expect(a.positions.length).toBeGreaterThan(1000);

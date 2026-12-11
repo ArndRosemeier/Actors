@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { FaceAnimator, VISEMES, textToVisemes } from "./faceAnimator";
 
+// Over 100 ms: the slow suite (ACTORS_SLOW=1 npm test). Arnd: a fast test finishes in 100 ms or less.
+const SLOW = process.env.ACTORS_SLOW === "1";
+
 /** A small seeded random source, so the tests are repeatable. */
 function seeded(seed = 1): () => number {
   let s = seed;
@@ -77,7 +80,7 @@ describe("FaceAnimator", () => {
     expect(a.update(0.016).units["mouth-open"] ?? 0).toBeLessThan(0.01);
   });
 
-  it("keeps idle movement small and never negative", () => {
+  it.skipIf(!SLOW)("keeps idle movement small and never negative", () => {
     const a = new FaceAnimator({ random: seeded(5), blink: false, saccades: false });
     run(a, 40, () => {
       for (const [, w] of Object.entries(a.update(0).units)) {

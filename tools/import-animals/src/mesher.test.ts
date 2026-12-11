@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { project, surfaceNets } from "./mesher";
 import { capsule, ellipsoid, frameFrom, smin } from "./sdf";
 
+// Over 100 ms: the slow suite (ACTORS_SLOW=1 npm test). Arnd: a fast test finishes in 100 ms or less.
+const SLOW = process.env.ACTORS_SLOW === "1";
+
 describe("surface nets", () => {
   it("meshes a sphere with outward-facing, closed quads", () => {
     const r = 0.1;
@@ -29,7 +32,7 @@ describe("surface nets", () => {
     expect(Math.abs(vol)).toBeCloseTo((4 / 3) * Math.PI * r ** 3, 3);
   });
 
-  it("gives the same mesh with a narrow band (coarse pass first)", () => {
+  it.skipIf(!SLOW)("gives the same mesh with a narrow band (coarse pass first)", () => {
     const f = (p: [number, number, number]) => Math.max(Math.hypot(p[0], p[1], p[2]) - 0.1, -(Math.hypot(p[0] - 0.08, p[1], p[2]) - 0.04));
     const full = surfaceNets(f, [-0.15, -0.15, -0.15], [0.15, 0.15, 0.15], 0.005);
     const band = surfaceNets(f, [-0.15, -0.15, -0.15], [0.15, 0.15, 0.15], 0.005, 4);

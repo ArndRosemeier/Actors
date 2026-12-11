@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { ARCHETYPES, type ArchetypeId, EFFECT_SLOTS, PALETTES, box, buildDrone, designDrone, generateDrone, lathe, roundedRect, superellipsoid, sweep } from "./index";
 import type { Geom } from "./geom";
 
+// Over 100 ms: the slow suite (ACTORS_SLOW=1 npm test). Arnd: a fast test finishes in 100 ms or less.
+const SLOW = process.env.ACTORS_SLOW === "1";
+
 const ARCHS = Object.keys(ARCHETYPES) as ArchetypeId[];
 
 /** Fraction of triangles whose winding agrees with their vertex normals. */
@@ -32,7 +35,7 @@ describe("drone primitives", () => {
 });
 
 describe("drones", () => {
-  it("are deterministic per seed", () => {
+  it.skipIf(!SLOW)("are deterministic per seed", () => {
     const a = generateDrone({ seed: 77 }), b = generateDrone({ seed: 77 });
     expect(a.spec).toEqual(b.spec);
     expect(a.triangles).toBe(b.triangles);
@@ -57,7 +60,7 @@ describe("drones", () => {
     }
   });
 
-  it("build every role with valid meshes and looping clips", () => {
+  it.skipIf(!SLOW)("build every role with valid meshes and looping clips", () => {
     for (const archetype of ARCHS) {
       for (const seed of [1, 2, 3]) {
         const m = generateDrone({ seed, archetype, armed: seed === 3 });
@@ -92,7 +95,7 @@ describe("drones", () => {
     }
   });
 
-  it("rebuilds an edited spec", () => {
+  it.skipIf(!SLOW)("rebuilds an edited spec", () => {
     const spec = designDrone({ seed: 9, archetype: "scout" });
     spec.propulsion = { ...spec.propulsion, kind: "ducted", count: 6, layout: "radial" };
     spec.tools = [{ kind: "claws", mount: "belly", size: 1 }];

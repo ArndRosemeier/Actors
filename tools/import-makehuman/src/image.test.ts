@@ -5,6 +5,9 @@ import { PNG } from "pngjs";
 import { describe, expect, it } from "vitest";
 import { massHairPng, opaqueFaces, writeRgbaDownsampled } from "./image";
 
+// Over 100 ms: the slow suite (ACTORS_SLOW=1 npm test). Arnd: a fast test finishes in 100 ms or less.
+const SLOW = process.env.ACTORS_SLOW === "1";
+
 describe("a texture's mean colour", () => {
   it("is averaged in linear light, so a high-contrast texture's mean is not too dark", () => {
     const dir = mkdtempSync(join(tmpdir(), "mean-"));
@@ -18,7 +21,7 @@ describe("a texture's mean colour", () => {
 });
 
 describe("hair masses", () => {
-  it("closes the gaps between dense strands and drops a lone strand", () => {
+  it.skipIf(!SLOW)("closes the gaps between dense strands and drops a lone strand", () => {
     const dir = mkdtempSync(join(tmpdir(), "mass-"));
     const W = 256;
     const png = new PNG({ width: W, height: W });

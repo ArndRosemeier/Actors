@@ -3,6 +3,9 @@ import type { FittedSkeleton } from "@actors/core";
 import type { RobotBody } from "./robot";
 import { DEFAULT_SKELETAL, buildSkeletal, sanitizeSkeletal } from "./skeletal";
 
+// Over 100 ms: the slow suite (ACTORS_SLOW=1 npm test). Arnd: a fast test finishes in 100 ms or less.
+const SLOW = process.env.ACTORS_SLOW === "1";
+
 type V = [number, number, number];
 const ID = () => new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 
@@ -108,7 +111,7 @@ describe("skeletal", () => {
     expect(Number.isFinite(full.lift)).toBe(true);
   });
 
-  it("keeps every bone rigid and covers head, trunk, arms, hands and legs", () => {
+  it.skipIf(!SLOW)("keeps every bone rigid and covers head, trunk, arms, hands and legs", () => {
     const used = new Set<number>();
     for (let v = 0; v < bone.positions.length / 3; v++) {
       expect(bone.weights[v * 4]).toBeCloseTo(1, 5);
@@ -119,7 +122,7 @@ describe("skeletal", () => {
       expect(used.has(names.indexOf(n)), n).toBe(true);
   });
 
-  it("drops bones when asked and is repeatable for a seed", { timeout: 30000 }, () => {
+  it.skipIf(!SLOW)("drops bones when asked and is repeatable for a seed", { timeout: 30000 }, () => {
     const build = (c: object) => buildSkeletal(b, { ...DEFAULT_SKELETAL, ...c }).parts;
     const tris = (parts: ReturnType<typeof build>) => parts.find((p) => p.kind === "bone")!.indices.length;
     const bare = build({ missing: 1, jaw: false, eyes: false });

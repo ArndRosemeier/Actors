@@ -7,6 +7,9 @@ import { shapedGarment } from "./shaped-garment";
 import { GARMENTS, type GarmentContext, selectGarmentFaces } from "./garments";
 import type { ObjFace } from "./obj";
 
+// Over 100 ms: the slow suite (ACTORS_SLOW=1 npm test). Arnd: a fast test finishes in 100 ms or less.
+const SLOW = process.env.ACTORS_SLOW === "1";
+
 describe("future wardrobe", () => {
   it("gives shaped pants distinct volumes and preserves fitting under scale and translation", () => {
     const ctx: GarmentContext = {
@@ -68,7 +71,7 @@ describe("future wardrobe", () => {
 });
 
 describe("orbital halo", () => {
-  it("produces finite indexed geometry that translates and scales with the head", () => {
+  it.skipIf(!SLOW)("produces finite indexed geometry that translates and scales with the head", () => {
     const p = [-0.1, 1.5, -0.1, 0.1, 1.5, -0.1, -0.1, 1.8, 0.1, 0.1, 1.8, 0.1];
     const writer = new BlobWriter();
     const { mesh, proxy } = orbitalHalo(writer, p, [0, 1, 2, 3]);

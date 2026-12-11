@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { FittedSkeleton } from "@actors/core";
 import { type RobotBody, DEFAULT_ROBOT, buildRobot, sanitizeRobot } from "./robot";
 
+// Over 100 ms: the slow suite (ACTORS_SLOW=1 npm test). Arnd: a fast test finishes in 100 ms or less.
+const SLOW = process.env.ACTORS_SLOW === "1";
+
 const ID = () => new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 
 /**
@@ -78,7 +81,7 @@ describe("robot", () => {
   const { parts, lift } = buildRobot(b, SLEEK);
   const byKind = new Map(parts.map((p) => [p.kind, p]));
 
-  it("builds plates, frame, joints, visor and lights", () => {
+  it.skipIf(!SLOW)("builds plates, frame, joints, visor and lights", () => {
     expect(buildRobot(b, DEFAULT_ROBOT).parts.length).toBeGreaterThanOrEqual(5);
     for (const kind of ["plate", "trim", "frame", "joint", "visor", "glow"]) expect(byKind.has(kind as never), kind).toBe(true);
     for (const p of parts) {
@@ -89,7 +92,7 @@ describe("robot", () => {
     expect(lift).toBeGreaterThanOrEqual(0);
   });
 
-  it("keeps plates rigid on one bone and opens gaps at the joints", () => {
+  it.skipIf(!SLOW)("keeps plates rigid on one bone and opens gaps at the joints", () => {
     const plate = byKind.get("plate")!;
     const bones = new Set<number>();
     for (let v = 0; v < plate.positions.length / 3; v++) {
@@ -116,7 +119,7 @@ describe("robot", () => {
     expect(outside / total).toBeGreaterThan(0.6);
   });
 
-  it("is deterministic and follows the head style", () => {
+  it.skipIf(!SLOW)("is deterministic and follows the head style", () => {
     const again = buildRobot(body(), SLEEK).parts;
     expect(again.map((p) => p.positions.length)).toEqual(parts.map((p) => p.positions.length));
     const optics = buildRobot(b, { ...DEFAULT_ROBOT, head: "optics", ears: "none" }).parts;
