@@ -11,7 +11,7 @@
     "import:human": "tsx tools/import-makehuman/src/import.ts",
     "dev": "npm run dev --workspace @actors/viewer",
     "build": "npm run build --workspace @actors/viewer",
-    "test": "vitest run --reporter=default --reporter=json --outputFile.json=node_modules/.vitest-times.json && node scripts/ci/fast-limit.mjs node_modules/.vitest-times.json",
+    "test": "vitest run --no-file-parallelism --reporter=default --reporter=json --outputFile.json=node_modules/.vitest-times.json && node scripts/ci/fast-limit.mjs node_modules/.vitest-times.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build:packages": "node scripts/release/build.mjs",
     "check:consumer": "node scripts/release/check-consumer.mjs",
