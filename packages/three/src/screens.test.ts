@@ -2,8 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { ScreenTexturePool, screenPixels, setScreenTexturePool, setScreenColor, updateScreen, useScreenMaterial } from "./screens";
 
+// Over 100 ms: the slow suite (ACTORS_SLOW=1 npm test). Arnd: a fast test finishes in 100 ms or less.
+const SLOW = process.env.ACTORS_SLOW === "1";
+
 describe("screen textiles", () => {
-  it("bounds 64 wearers to four uploads per tick without multiplying time or sharing tints", () => {
+  it.skipIf(!SLOW)("bounds 64 wearers to four uploads per tick without multiplying time or sharing tints", () => {
     const pool = new ScreenTexturePool();
     const materials = Array.from({ length: 64 }, () => useScreenMaterial(new THREE.MeshStandardMaterial(), new THREE.Color("#abcdef"), pool));
     const textures = [...new Set(materials.map((m) => m.emissiveMap! as THREE.DataTexture))];
@@ -71,7 +74,7 @@ describe("screen textiles", () => {
     expect(a.emissive.getHexString()).toBe("abcdef");
     a.dispose(); b.dispose();
   });
-  it("produces opaque, changing, deterministic pixels without a DOM", () => {
+  it.skipIf(!SLOW)("produces opaque, changing, deterministic pixels without a DOM", () => {
     const first = screenPixels(0);
     expect(first).toEqual(screenPixels(0));
     expect(first).not.toEqual(screenPixels(4));

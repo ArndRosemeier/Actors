@@ -5,6 +5,9 @@ import { chickenClips } from "./chickenclips";
 import type { Rig } from "./rig";
 import { Pose } from "./squirrelclips";
 
+// Over 100 ms: the slow suite (ACTORS_SLOW=1 npm test). Arnd: a fast test finishes in 100 ms or less.
+const SLOW = process.env.ACTORS_SLOW === "1";
+
 /** The bone tree of Mesh2Motion's bird rig (positions don't matter: the chicken places every bone). */
 function birdRig(): Rig {
   const tree: [string, string | null][] = [
@@ -43,7 +46,7 @@ describe("chicken rig and clips", () => {
     expect(WING_INNER.length + WING_OUTER.length).toBe(14);
   });
 
-  it("makes looping clips of finite turns; the walk keeps the standing foot on the ground", () => {
+  it.skipIf(!SLOW)("makes looping clips of finite turns; the walk keeps the standing foot on the ground", () => {
     const clips = chickenClips(rig);
     expect(clips.map((c) => c.def.name)).toEqual(["idle", "walk", "run", "peck", "scratch", "flap", "sit"]);
     for (const { def, data } of clips) {

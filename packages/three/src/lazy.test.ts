@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { ActorRuntime, type ActorPackManifest } from "@actors/core";
 import { ThreeActor } from "./index";
 
+// Slow (ACTORS_SLOW=1 npm test): every test here pays for building the shared crowd, about 100 ms. Arnd: a fast test finishes in 100 ms or less.
+const SLOW = process.env.ACTORS_SLOW === "1";
+
 /**
  * A tiny pack: a quad body on four base vertices and two optional garments (a "shirt" and a
  * "hat"), each a one-triangle proxy bound to the body.
@@ -64,7 +67,7 @@ async function tinyPack(rigged = false, hatCovers = false): Promise<ActorRuntime
 }
 
 describe("fitting only what is worn", () => {
-  it("fits the proxies of the named meshes only", async () => {
+  it.skipIf(!SLOW)("fits the proxies of the named meshes only", async () => {
     const rt = await tinyPack();
     expect([...rt.evaluateLoaded(new Map()).proxies.keys()].sort()).toEqual(["hat", "shirt"]);
     expect([...rt.evaluateLoaded(new Map(), undefined, undefined, ["body", "shirt"]).proxies.keys()]).toEqual(["shirt"]);
@@ -72,7 +75,7 @@ describe("fitting only what is worn", () => {
 });
 
 describe("scene meshes on demand", () => {
-  it("makes garment meshes when they are first shown, after a shape includes them", async () => {
+  it.skipIf(!SLOW)("makes garment meshes when they are first shown, after a shape includes them", async () => {
     const rt = await tinyPack();
     const actor = new ThreeActor(rt);
     // Optional garments cost nothing until worn.
@@ -96,7 +99,7 @@ describe("scene meshes on demand", () => {
 });
 
 describe("meshes another actor loaded", () => {
-  it("lists the meshes an actor has no scene mesh for", async () => {
+  it.skipIf(!SLOW)("lists the meshes an actor has no scene mesh for", async () => {
     const rt = await tinyPack();
     const actor = new ThreeActor(rt);
     expect(actor.newMeshes(rt.meshes)).toEqual([]);
@@ -109,7 +112,7 @@ describe("meshes another actor loaded", () => {
 });
 
 describe("reversed depth", () => {
-  it("flips garment polygon offsets once", async () => {
+  it.skipIf(!SLOW)("flips garment polygon offsets once", async () => {
     const shown = async (reversedDepth: boolean) => {
       const rt = await tinyPack();
       const actor = new ThreeActor(rt, undefined, { reversedDepth });
@@ -130,7 +133,7 @@ describe("reversed depth", () => {
 describe("cross-fades", () => {
   const bend = (name: string, deg: number) => ({ name, duration: 1, tracks: [{ bone: "top", axis: [1, 0, 0] as [number, number, number], keys: [{ t: 0, deg }, { t: 1, deg }] }] });
 
-  it("blends from the clip playing to the next, then lets the old one go", async () => {
+  it.skipIf(!SLOW)("blends from the clip playing to the next, then lets the old one go", async () => {
     const rt = await tinyPack(true);
     const actor = new ThreeActor(rt);
     actor.applyShape(rt.evaluateLoaded(new Map(), undefined, undefined, actor.neededMeshes()));
@@ -150,7 +153,7 @@ describe("cross-fades", () => {
     expect(to.getEffectiveWeight()).toBe(1);
   });
 
-  it("cuts without a fade, keeping the time", async () => {
+  it.skipIf(!SLOW)("cuts without a fade, keeping the time", async () => {
     const rt = await tinyPack(true);
     const actor = new ThreeActor(rt);
     actor.applyShape(rt.evaluateLoaded(new Map(), undefined, undefined, actor.neededMeshes()));
@@ -166,7 +169,7 @@ describe("cross-fades", () => {
 });
 
 describe("garments on one layer", () => {
-  it("are drawn in outfit order, later ones further out, before and after their meshes exist", async () => {
+  it.skipIf(!SLOW)("are drawn in outfit order, later ones further out, before and after their meshes exist", async () => {
     const offsets = async (reversedDepth: boolean, order: string[]) => {
       const rt = await tinyPack();
       const actor = new ThreeActor(rt, undefined, { reversedDepth });
@@ -191,7 +194,7 @@ describe("garments on one layer", () => {
 });
 
 describe("fitted garments over fitted garments", () => {
-  it("lifts the outer one off the one worn under it, whichever is outer", async () => {
+  it.skipIf(!SLOW)("lifts the outer one off the one worn under it, whichever is outer", async () => {
     const zs = async (order: string[]) => {
       const rt = await tinyPack();
       const actor = new ThreeActor(rt);
@@ -214,7 +217,7 @@ describe("fitted garments over fitted garments", () => {
 });
 
 describe("fitted garments under fitted garments", () => {
-  it("lose the triangles a fitted garment on a higher layer covers, and get them back", async () => {
+  it.skipIf(!SLOW)("lose the triangles a fitted garment on a higher layer covers, and get them back", async () => {
     const rt = await tinyPack(false, true);
     const actor = new ThreeActor(rt);
     actor.setVisible("shirt", true);
@@ -233,7 +236,7 @@ describe("fitted garments under fitted garments", () => {
 });
 
 describe("tucking covered layers in", () => {
-  it("sinks the skin and garments a garment covers, and puts them back when switched off", async () => {
+  it.skipIf(!SLOW)("sinks the skin and garments a garment covers, and puts them back when switched off", async () => {
     const rt = await tinyPack(false, true);
     const actor = new ThreeActor(rt);
     actor.setVisible("shirt", true);

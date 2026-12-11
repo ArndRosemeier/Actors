@@ -4,6 +4,9 @@ import { ActorRuntime, type ActorPackManifest, type AxisClip } from "@actors/cor
 import { AT, INSTANCE_STRIDE, PALETTE_TEXELS, Surface } from "@futuremagic/stage";
 import { CROWD_SLOT, CrowdFigures, type CrowdKind, type CrowdMan, type CrowdPiece, RootSkeleton, ThreeActor, crowdPieces } from "./index";
 
+// Slow (ACTORS_SLOW=1 npm test): every test here pays for building the shared crowd, about 100 ms. Arnd: a fast test finishes in 100 ms or less.
+const SLOW = process.env.ACTORS_SLOW === "1";
+
 /**
  * A quad body on four base vertices with a full and a merging crowd level, a garment, textured
  * hair, eyes and teeth (one-triangle proxies or base meshes), on a two-bone rig.
@@ -79,7 +82,7 @@ const drawn = (actor: ThreeActor) => {
 };
 
 describe("crowd level", () => {
-  it("draws body, garments and hair as one mesh, the hair cut by its texture and two-sided", async () => {
+  it.skipIf(!SLOW)("draws body, garments and hair as one mesh, the hair cut by its texture and two-sided", async () => {
     const { actor } = await dressed();
     expect(drawn(actor)).toEqual(["body", "eyes", "hair", "shirt", "teeth"]);
     actor.setLod(1);
@@ -101,7 +104,7 @@ describe("crowd level", () => {
     expect(actor.crowdMesh()!.parts.map((p) => p.name)).toEqual(["body", "shirt"]);
   });
 
-  it("keeps merged parts hidden when a garment is shown and hidden again before the next frame", async () => {
+  it.skipIf(!SLOW)("keeps merged parts hidden when a garment is shown and hidden again before the next frame", async () => {
     const { actor } = await dressed();
     actor.setLod(1);
     actor.update(0);
@@ -111,7 +114,7 @@ describe("crowd level", () => {
     expect(drawn(actor)).toEqual(["crowd", "eyes"]);
   });
 
-  it("draws the eyes, which the pack leaves to the full level, unless crowdEyes is off (the crowd body has open sockets)", async () => {
+  it.skipIf(!SLOW)("draws the eyes, which the pack leaves to the full level, unless crowdEyes is off (the crowd body has open sockets)", async () => {
     const { actor } = await dressed();
     actor.setLod(1);
     actor.update(0);
@@ -128,7 +131,7 @@ describe("crowd level", () => {
 });
 
 describe("garments drawn beside the crowd mesh", () => {
-  it("drop their layer's polygon offset there, so the merged garments over them still show", async () => {
+  it.skipIf(!SLOW)("drop their layer's polygon offset there, so the merged garments over them still show", async () => {
     const { rt, actor } = await dressed();
     // A skirt-skinned cap (leg colliders) stays its own mesh at the crowd level.
     rt.manifest.proxies.find((p) => p.name === "cap")!.legBlend = { remap: {}, pairs: [], hip: "root", hipShare: 0.5 };
@@ -147,7 +150,7 @@ describe("garments drawn beside the crowd mesh", () => {
 });
 
 describe("shadows of small parts", () => {
-  it("lets eyes and teeth cast none unless asked", async () => {
+  it.skipIf(!SLOW)("lets eyes and teeth cast none unless asked", async () => {
     const { actor } = await dressed();
     expect(actor.meshes.get("eyes")!.castShadow).toBe(false);
     expect(actor.meshes.get("teeth")!.castShadow).toBe(false);
@@ -158,7 +161,7 @@ describe("shadows of small parts", () => {
 });
 
 describe("animation rate", () => {
-  it("animates every 2nd update at the crowd level and every 4th off screen, gathering the time", async () => {
+  it.skipIf(!SLOW)("animates every 2nd update at the crowd level and every 4th off screen, gathering the time", async () => {
     const { actor } = await dressed();
     const mixer = vi.spyOn(actor.mixer, "update");
     const skeleton = actor.skeleton as RootSkeleton;
@@ -185,7 +188,7 @@ describe("animation rate", () => {
 });
 
 describe("frustum culling", () => {
-  it("culls with a sphere round the body, and not with root motion", async () => {
+  it.skipIf(!SLOW)("culls with a sphere round the body, and not with root motion", async () => {
     const { actor } = await dressed();
     const body = actor.meshes.get("body")!;
     expect(body.frustumCulled).toBe(true);
@@ -206,7 +209,7 @@ describe("frustum culling", () => {
 });
 
 describe("binding", () => {
-  it("binds every bone in the actor's own frame, also detached from a scene far from the origin (MasterWorld's stretched crowd bodies)", async () => {
+  it.skipIf(!SLOW)("binds every bone in the actor's own frame, also detached from a scene far from the origin (MasterWorld's stretched crowd bodies)", async () => {
     const rt = await crowdPack(["head", "arm"]);
     vi.spyOn(ThreeActor.prototype, "texture").mockReturnValue(new THREE.Texture());
     // As MasterWorld dresses a person: the actor in a place, the place in a scene 41 km out, then taken off the scene.
@@ -288,7 +291,7 @@ function actorVertex(actor: ThreeActor, part: string, v: number): THREE.Vector3 
 }
 
 describe("crowd figures", () => {
-  it("stand in the full character's pose when both play the same clip at the same time", async () => {
+  it.skipIf(!SLOW)("stand in the full character's pose when both play the same clip at the same time", async () => {
     const { actor, figures: f, kind } = await figures();
     const man = f.add(kind, { show: ["hair"] });
     man.matrix.makeTranslation(3, 0, -1);
@@ -314,7 +317,7 @@ describe("crowd figures", () => {
     expect(d[AT.poseA + 2]).toBeCloseTo(0.5, 5);
   });
 
-  it("loop clips, cross-fade between them and fade the man for a hand-over", async () => {
+  it.skipIf(!SLOW)("loop clips, cross-fade between them and fade the man for a hand-over", async () => {
     const { figures: f, kind } = await figures();
     const man = f.add(kind);
     f.play(man, "bend");
@@ -339,7 +342,7 @@ describe("crowd figures", () => {
     expect(f.clipsOf(kind)).toEqual(["bend", "sway"]);
   });
 
-  it("give each man his colours and pieces: skin, hair and garment groups by slot, options by bit", async () => {
+  it.skipIf(!SLOW)("give each man his colours and pieces: skin, hair and garment groups by slot, options by bit", async () => {
     const { figures: f, kind } = await figures();
     const g = kind.mesh.geometry;
     const look = g.getAttribute("look");
@@ -365,7 +368,7 @@ describe("crowd figures", () => {
     expect((g as THREE.InstancedBufferGeometry).instanceCount).toBe(2);
   });
 
-  it("take a pose from outside through a live row: a full character's skeleton gives its own pose", async () => {
+  it.skipIf(!SLOW)("take a pose from outside through a live row: a full character's skeleton gives its own pose", async () => {
     const { actor, figures: f, kind } = await figures();
     const man = f.add(kind);
     actor.animationSteps = [];
@@ -390,7 +393,7 @@ describe("crowd figures", () => {
     expect(() => f.pose(man, actor)).toThrow(/live slots/);
   });
 
-  it("keep each kind's men in its own rows, the last taking a removed man's row", async () => {
+  it.skipIf(!SLOW)("keep each kind's men in its own rows, the last taking a removed man's row", async () => {
     const { figures: f, kind } = await figures();
     const men = [f.add(kind), f.add(kind), f.add(kind)];
     f.remove(men[0]);
@@ -407,7 +410,7 @@ describe("crowd figures", () => {
 });
 
 describe("levels an actor is kept to", () => {
-  it("makes no meshes of other levels and picks the nearest allowed level", async () => {
+  it.skipIf(!SLOW)("makes no meshes of other levels and picks the nearest allowed level", async () => {
     const rt = await crowdPack();
     vi.spyOn(ThreeActor.prototype, "texture").mockReturnValue(new THREE.Texture());
     const far = new ThreeActor(rt, undefined, { levels: [1] });
@@ -427,7 +430,7 @@ describe("levels an actor is kept to", () => {
     expect(near.crowdMesh()).toBeNull();
   });
 
-  it("merges skirt-skinned garments into the crowd mesh with crowdSkirts", async () => {
+  it.skipIf(!SLOW)("merges skirt-skinned garments into the crowd mesh with crowdSkirts", async () => {
     const { rt, actor } = await dressed();
     rt.manifest.proxies.find((p) => p.name === "cap")!.legBlend = { remap: {}, pairs: [], hip: "root", hipShare: 0.5 };
     actor.setVisible("cap", true);

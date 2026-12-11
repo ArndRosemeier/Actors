@@ -1,6 +1,5 @@
-# The slow suite: tests too slow for the 2 minute CI budget of every push (see CLAUDE.md).
-# It never starts on its own: only by hand ("Run workflow"). Start it when you change garment
-# fitting, the outfits or the gate, and before merging such a change.
+# The slow suite: tests over 100 ms and the clipping gate (see CLAUDE.md). It never starts on
+# its own: only by hand ("Run workflow"), when Arnd starts or approves it.
 name: slow
 
 on:
@@ -11,6 +10,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Every vitest test, the slow ones (it.skipIf(!SLOW)) too.
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+        env:
+          ACTORS_SLOW: "1"
+
   clipping-gate:
     runs-on: ubuntu-latest
     # A run without cached packs imports them first (about 20 minutes; the CMU mocap once).
