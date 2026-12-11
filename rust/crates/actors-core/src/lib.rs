@@ -20,6 +20,7 @@
 
 pub mod animation;
 mod blob;
+pub mod cloth;
 pub mod deform;
 pub mod deform_recipe;
 mod error;
@@ -31,6 +32,7 @@ pub mod lod;
 pub mod math;
 pub mod normals;
 pub mod parts;
+pub mod portrait;
 pub mod pose;
 pub mod proxy;
 pub mod retarget;

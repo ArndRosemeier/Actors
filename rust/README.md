@@ -118,3 +118,17 @@ ACTORS_PACKS=apps/viewer/public/packs ACTORS_GOLDEN=/tmp/golden cargo test --man
 CI runs it in the Pages workflow (which builds the packs) and formatting, clippy and the unit
 tests in the Rust workflow. When the TypeScript runtime changes, the golden test shows where the
 port has to follow.
+
+### Portrait and garment materials
+
+`actors_core::portrait` prepares existing exports without a renderer. Apply
+`floor_skin_roughness` to packed ORM bytes once on load. Use `skin_gain` per
+linear tint channel for large palette changes. Multiply head vertex RGB by
+`Complexion::tint` in the rest pose, using the two eye centres in the same
+coordinate space. Bake `Iris::texel` at texel centres into a shared sRGB map
+for the pair of eyes. The radius is a fraction of the texture width.
+
+For a plain UV-mapped garment, bake `actors_core::cloth::Finish::sample`
+once per finish. Store the value as grey sRGB and roughness in linear green
+in a packed ORM map. Keep dyes on the vertices so differently coloured
+garments can reuse a tile. These helpers need no new packs or dependencies.
