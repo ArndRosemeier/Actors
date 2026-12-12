@@ -1,21 +1,9 @@
 import * as THREE from "three";
-import type { PartMesh } from "@actors/core";
+import { type PartMesh, smoothstep as smooth, mulberry32 as rng } from "@actors/core";
 import { useDualQuaternionSkinning } from "./dqs";
 import { addMorphAttributes } from "./morphs";
 import { fabricNormalMap } from "./procedural";
 import { createAlphaDepthMaterial, createDepthMaterial, createSkinMaterial, type SkinUniforms } from "./materials";
-
-/** Small deterministic PRNG so the generated textures are identical on every run. */
-function rng(seed: number) {
-  let s = seed >>> 0;
-  return () => {
-    s = (s + 0x6d2b79f5) >>> 0;
-    let t = s;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 let beard: THREE.DataTexture | undefined;
 /**
@@ -30,10 +18,6 @@ export function beardTexture(): THREE.DataTexture {
   const data = new Uint8Array(W * H * 4);
   const r = rng(7);
   const ph = Array.from({ length: 6 }, () => r() * Math.PI * 2);
-  const smooth = (a: number, b: number, x: number) => {
-    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-    return t * t * (3 - 2 * t);
-  };
   // Broad streaks along the hair: a few low-contrast waves, never a hair-wide line.
   const streak = (s: number, v: number, k: number) =>
     0.07 * Math.sin(s * k * 1.0 + ph[0] + v * 1.5) + 0.05 * Math.sin(s * k * 2.3 + ph[1] - v * 2) + 0.03 * Math.sin(s * k * 5.1 + ph[2] + v * 3);

@@ -1,3 +1,4 @@
+import { smoothstep as smooth } from "@actors/core";
 import { type Gray, blankGray, blurGray } from "./image";
 
 /** Face landmarks on the base mesh (meters, +Y up, +Z forward). */
@@ -8,10 +9,6 @@ export interface FaceLandmarks {
   teeth: [number, number, number, number];
 }
 
-const smooth = (a: number, b: number, x: number) => {
-  const u = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return u * u * (3 - 2 * u);
-};
 const hash = (n: number) => {
   const s = Math.sin(n * 127.1) * 43758.5453;
   return s - Math.floor(s);

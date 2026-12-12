@@ -10,7 +10,7 @@
  * morphed skin; horns, tusks and
  * tails are tubes along curves. Renderer-free and deterministic from `seed`.
  */
-import type { ActorShape, FittedSkeleton, MeshData, PartBone, PartKind, PartMesh } from "@actors/core";
+import { type ActorShape, type FittedSkeleton, type MeshData, type PartBone, type PartKind, type PartMesh, add, sub, scaleVec3 as mul, dot, length as len, cross, lerp3, normalize as norm, smoothstep, mulberry32 } from "@actors/core";
 
 /** `PartMesh.anchors` value for vertices that don't follow face morphs. */
 export const NO_ANCHOR = 0xffffffff;
@@ -69,34 +69,12 @@ export interface PartsBody {
 }
 
 type V3 = [number, number, number];
-const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const mul = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
-const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const len = (a: V3) => Math.hypot(a[0], a[1], a[2]);
-const norm = (a: V3): V3 => {
-  const l = len(a) || 1;
-  return [a[0] / l, a[1] / l, a[2] / l];
-};
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const lerp3 = (a: V3, b: V3, t: number): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-const smoothstep = (a: number, b: number, x: number) => {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
 const UP: V3 = [0, 1, 0], DOWN: V3 = [0, -1, 0], FWD: V3 = [0, 0, 1], BACK: V3 = [0, 0, -1];
 
 class Rng {
-  private s: number;
+  readonly float: () => number;
   constructor(seed: number) {
-    this.s = (Math.floor(seed * 4294967295) ^ 0x9e3779b9) >>> 0;
-  }
-  float(): number {
-    this.s = (this.s + 0x6d2b79f5) >>> 0;
-    let t = this.s;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    this.float = mulberry32((Math.floor(seed * 4294967295) ^ 0x9e3779b9) >>> 0);
   }
   range(a: number, b: number) {
     return a + (b - a) * this.float();

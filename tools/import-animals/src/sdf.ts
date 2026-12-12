@@ -5,11 +5,7 @@
  * unions so the joins form soft fillets, and carved with smooth differences
  * (mouth slit, eye sockets).
  */
-import { type Vec3, normalize } from "@actors/core";
-
-const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+import { type Vec3, normalize, dot, cross, sub } from "@actors/core";
 
 /** Smooth minimum (polynomial, blend width k in meters). */
 export function smin(a: number, b: number, k: number): number {

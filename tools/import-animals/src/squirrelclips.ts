@@ -13,22 +13,13 @@
  *   run    a faster, longer bound with the tail streaming behind
  *   flick  the alarm tail flick
  */
-import { type ClipDef, type Quat, type Vec3, normalize, quatAxisAngle, quatConjugate, quatMul } from "@actors/core";
+import { type ClipDef, type Quat, type Vec3, normalize, quatAxisAngle, quatConjugate, quatMul, add, sub, scaleVec3 as scale, dot, length as len, smoothstep as smooth } from "@actors/core";
 import type { Rig } from "./rig";
 
 const FPS = 30;
 const TAU = Math.PI * 2;
 const X: Vec3 = [1, 0, 0], Y: Vec3 = [0, 1, 0], Z: Vec3 = [0, 0, 1];
 
-const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const scale = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
-const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
-const smooth = (a: number, b: number, x: number) => {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
 /** Phase distance on a loop (0..0.5). */
 const wrap = (x: number) => x - Math.floor(x);
 

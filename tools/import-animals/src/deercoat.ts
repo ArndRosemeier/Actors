@@ -8,22 +8,16 @@
  * - coatE: light chin, lips and muzzle band; inside of the ears; metatarsal gland tufts; tail's outer face
  * - coatF: rump patch, position along the body (0.65 - z, m), distance from the spine line in the cross-section (m), where spots grow
  */
-import type { Vec3 } from "@actors/core";
-import type { CoatFunction } from "./bodymesh";
-import { segmentDistance } from "./bodymesh";
+import { type Vec3, distance as dist, smoothstep } from "@actors/core";
+import { type CoatFunction, coatChannels, segmentDistance, tailPosition } from "./bodymesh";
 import type { DeerBody } from "./deer";
-
-const smoothstep = (a: number, b: number, x: number) => {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
-const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 export const deerCoat: CoatFunction = (dogBody, P, N, W, B, regions, furLen) => {
   const body = dogBody as DeerBody;
   const { rig, eyes, marks, deer } = body;
   const n = P.length / 3;
-  const coatA = new Float32Array(n * 4), coatB = new Float32Array(n * 4), coatC = new Float32Array(n * 4), coatD = new Float32Array(n * 4), coatE = new Float32Array(n * 4), coatF = new Float32Array(n * 4);
+  const coat = coatChannels(n);
+  const { coatA, coatB, coatC, coatD, coatE, coatF } = coat;
   const zero = new Float32Array(n);
   const r = (name: string) => regions.get(name as never) ?? zero;
   const leg = r("leg"), hoof = r("hoof"), head = r("head"), muzzle = r("muzzle"), jaw = r("jaw"), nose = r("nose"), ear = r("ear"), torso = r("torso"), neck = r("neck"), tail = r("tail");
@@ -50,15 +44,7 @@ export const deerCoat: CoatFunction = (dogBody, P, N, W, B, regions, furLen) => 
     const legT = 1 - legW * (1 - Math.min(1, p[1] / jointY));
     const headW = Math.min(1, head[v] + muzzle[v] + jaw[v] + nose[v] + ear[v]);
     const muzzleT = headW * Math.max(0, Math.min(1, (p[2] - eyeZ) / (tip[2] - eyeZ)));
-    let tw = 0, tt = 0;
-    tailBones.forEach((b, k) => {
-      const w = W[v * B + b];
-      if (!w) return;
-      const { t } = segmentDistance(p, rig.bones[b].head, rig.bones[b].tail);
-      tw += w;
-      tt += w * ((k + t) / tailBones.length);
-    });
-    const tailT = tw > 0.3 ? tt / tw : 0;
+    const tailT = tailPosition(p, rig, tailBones, W, v * B);
     coatA.set([legT, headW, muzzleT, tailT], v * 4);
 
     // Eye ring: a pale ring of short hair a little outside the lids.
@@ -125,5 +111,5 @@ export const deerCoat: CoatFunction = (dogBody, P, N, W, B, regions, furLen) => 
     const spotty = Math.min(1, torso[v] + leg[v] * smoothstep(0.55, 0.62, p[1]) + neck[v] * 0.3) * smoothstep(withersZ + 0.1, withersZ + 0.02, p[2]) * (1 - smoothstep(0.25, 0.65, under)) * (1 - rump);
     coatF.set([rump, along, best, spotty], v * 4);
   }
-  return { coatA, coatB, coatC, coatD, coatE, coatF };
+  return coat;
 };

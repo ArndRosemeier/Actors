@@ -17,7 +17,7 @@
  *
  * Renderer-free and deterministic. Axes: +Y up, +Z forward, +X = actor's left.
  */
-import type { ActorShape, FittedSkeleton, MeshData, PartMesh, ShapeTask } from "@actors/core";
+import { type ActorShape, type FittedSkeleton, type MeshData, type PartMesh, type ShapeTask, add, sub, scaleVec3 as mul, dot, length as len, cross, lerp3, normalize as norm } from "@actors/core";
 import { Builder, type Weights, eyeCentres } from "./parts";
 
 export type RobotHead = "visor" | "optics" | "mono" | "android";
@@ -72,17 +72,6 @@ export interface RobotBody {
 }
 
 type V3 = [number, number, number];
-const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const mul = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
-const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const len = (a: V3) => Math.hypot(a[0], a[1], a[2]);
-const norm = (a: V3): V3 => {
-  const l = len(a) || 1;
-  return [a[0] / l, a[1] / l, a[2] / l];
-};
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const lerp3 = (a: V3, b: V3, t: number): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const at = (arr: Float32Array, i: number): V3 => [arr[i * 3], arr[i * 3 + 1], arr[i * 3 + 2]];
 /** Any unit vector perpendicular to `d`. */
 const perp = (d: V3): V3 => norm(cross(d, Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));

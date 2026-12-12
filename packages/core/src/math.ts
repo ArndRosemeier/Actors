@@ -6,6 +6,36 @@ export type Mat3 = Float64Array;
 /** Quaternion [x, y, z, w]. */
 export type Quat = [number, number, number, number];
 
+export function add(a: Vec3, b: Vec3): Vec3 {
+  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+}
+
+export function scaleVec3(a: Vec3, s: number): Vec3 {
+  return [a[0] * s, a[1] * s, a[2] * s];
+}
+
+export function dot(a: Vec3, b: Vec3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+export function cross(a: Vec3, b: Vec3): Vec3 {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+export function distance(a: Vec3, b: Vec3): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+export function lerp3(a: Vec3, b: Vec3, t: number): Vec3 {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+}
+
+/** Reversed edges give a falling ramp, used by coat and morph masks. */
+export function smoothstep(a: number, b: number, x: number): number {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
 export function sub(a: Vec3, b: Vec3): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 }
@@ -45,6 +75,16 @@ export function mat3AxisAngle(axis: Vec3, angle: number): Mat3 {
     t * x * x + c, t * x * y + s * z, t * x * z - s * y,
     t * x * y - s * z, t * y * y + c, t * y * z + s * x,
     t * x * z + s * y, t * y * z - s * x, t * z * z + c,
+  ]);
+}
+
+export function mat3FromQuat(q: Quat): Mat3 {
+  const [x, y, z, w] = q;
+  // Column-major (m[c * 3 + r]), like the rest of @actors/core.
+  return new Float64Array([
+    1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w),
+    2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w),
+    2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y),
   ]);
 }
 

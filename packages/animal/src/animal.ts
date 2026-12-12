@@ -1,4 +1,5 @@
-import { type ActorShape, ActorRuntime, type BoneScale, type Fetcher, type MessagePortLike, RemoteRuntime, type ShapeOptions } from "@actors/core";
+import { boneScales } from "./shape";
+import { type ActorShape, ActorRuntime, type Fetcher, type MessagePortLike, RemoteRuntime, type ShapeOptions } from "@actors/core";
 import { DEFAULT_PRESET, type DogCoat, type DogShape, SHAPE_RANGES, SQUIRRELS, BREEDS, CAT_BREEDS, breedParams, sanitizeShape } from "./breeds";
 import { DEER_PRESETS, DEER_SHAPE_RANGES, type DeerCoat, type DeerShape, deerParams, deerShapeOptions, deerTargetWeights } from "./deer";
 import { HORSE_PRESETS, HORSE_SHAPE_RANGES, type HorseCoat, type HorseShape, horseParams, horseShapeOptions, horseTargetWeights } from "./horse";
@@ -53,10 +54,7 @@ export function dogTargetWeights(shape: DogShape): Map<string, number> {
 /** Bone proportions and overall size for a shape (see @actors/core applyBoneScales). */
 export function dogShapeOptions(shape: DogShape, boneNames?: string[]): ShapeOptions {
   const s = sanitizeShape(shape);
-  const bones: Record<string, BoneScale> = {};
-  const put = (names: string[], scale: BoneScale) => {
-    for (const n of names) bones[n] = { len: (bones[n]?.len ?? 1) * (scale.len ?? 1), girth: (bones[n]?.girth ?? 1) * (scale.girth ?? 1) };
-  };
+  const { bones, put } = boneScales(boneNames);
   // Leg length lives in the long bones; the shoulder blade and pelvis follow a little.
   // Short-legged breeds (chondrodysplasia) lose forearm and shank length; the upper bones, with the big
   // muscle masses around them, keep theirs (they only grow for long legs).
@@ -71,10 +69,6 @@ export function dogShapeOptions(shape: DogShape, boneNames?: string[]): ShapeOpt
   put(["Head", "Nose", "Head.tip", "Chin", "Chin_Tip"], { len: s.head, girth: s.head });
   put(each(["Ear", "Ear_Tip"]), { len: s.ears, girth: Math.sqrt(s.ears) });
   put(["Tail_Base", "Tail_Mid", "Tail_Mid.001", "Tail_End", "Tail_Tip"], { len: s.tail, girth: s.tail ** 0.3 });
-  if (boneNames) {
-    const known = new Set(boneNames);
-    for (const n of Object.keys(bones)) if (!known.has(n)) delete bones[n];
-  }
   return { bones, scale: s.size };
 }
 

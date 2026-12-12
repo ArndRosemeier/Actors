@@ -11,7 +11,7 @@
  *
  * Renderer-free and deterministic (no randomness at all); actors-human `costume.rs` mirrors it.
  */
-import type { PartBone, PartMesh } from "@actors/core";
+import { type PartBone, type PartMesh, add, sub, scaleVec3 as mul, dot, length as len, cross, normalize as norm, smoothstep } from "@actors/core";
 import { Builder, NO_ANCHOR, type PartsBody, type Weights } from "./parts";
 import { type EmblemShape, type EmblemSymbol, EMBLEM_SHAPES, EMBLEM_SYMBOLS, plateDistance } from "./emblem";
 
@@ -65,21 +65,7 @@ export function costumeHidesHair(c: CostumeParts | undefined): boolean {
 }
 
 type V3 = [number, number, number];
-const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const mul = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
-const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const len = (a: V3) => Math.hypot(a[0], a[1], a[2]);
-const norm = (a: V3): V3 => {
-  const l = len(a) || 1;
-  return [a[0] / l, a[1] / l, a[2] / l];
-};
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
-const smoothstep = (a: number, b: number, x: number) => {
-  const t = clamp((x - a) / (b - a), 0, 1);
-  return t * t * (3 - 2 * t);
-};
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
 /** What the costume builders read from the body. */

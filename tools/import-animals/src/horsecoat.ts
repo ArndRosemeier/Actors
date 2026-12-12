@@ -8,23 +8,17 @@
  * - coatE: pale muzzle and eye surroundings, inside of the ears, mane and tail hair, unused
  * - coatF: unused (0; the deer pattern code reads it)
  */
-import type { Vec3 } from "@actors/core";
-import type { CoatFunction } from "./bodymesh";
-import { segmentDistance } from "./bodymesh";
+import { type Vec3, distance as dist, smoothstep } from "@actors/core";
+import { type CoatFunction, coatChannels, segmentDistance, tailPosition } from "./bodymesh";
 import type { HorseBody } from "./horse";
 import { TAIL } from "./horse";
-
-const smoothstep = (a: number, b: number, x: number) => {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
-const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 export const horseCoat: CoatFunction = (dogBody, P, N, W, B, regions, furLen) => {
   const body = dogBody as HorseBody;
   const { rig, eyes, horse } = body;
   const n = P.length / 3;
-  const coatA = new Float32Array(n * 4), coatB = new Float32Array(n * 4), coatC = new Float32Array(n * 4), coatD = new Float32Array(n * 4), coatE = new Float32Array(n * 4), coatF = new Float32Array(n * 4);
+  const coat = coatChannels(n);
+  const { coatA, coatB, coatC, coatD, coatE } = coat;
   const zero = new Float32Array(n);
   const r = (name: string) => regions.get(name as never) ?? zero;
   const leg = r("leg"), hoof = r("hoof"), head = r("head"), muzzle = r("muzzle"), jaw = r("jaw"), nose = r("nose"), ear = r("ear"), torso = r("torso"), neck = r("neck"), tail = r("tail"), mane = r("mane");
@@ -50,15 +44,7 @@ export const horseCoat: CoatFunction = (dogBody, P, N, W, B, regions, furLen) =>
     const headW = Math.min(1, head[v] + muzzle[v] + jaw[v] + nose[v] + ear[v]);
     const muzzleT = headW * Math.max(0, Math.min(1, (p[2] - eyeZ) / (tip[2] - eyeZ)));
     // Tail: along the dock bones, then down the hair to its tips.
-    let tw = 0, tt = 0;
-    tailBones.forEach((b, k) => {
-      const w = W[v * B + b];
-      if (!w) return;
-      const { t } = segmentDistance(p, rig.bones[b].head, rig.bones[b].tail);
-      tw += w;
-      tt += w * ((k + t) / tailBones.length);
-    });
-    const tailT = tail[v] > 0.3 ? Math.max(tw > 0.3 ? (tt / tw) * 0.4 : 0, smoothstep(dockTop, tailEnd, p[1])) : 0;
+    const tailT = tail[v] > 0.3 ? Math.max(tailPosition(p, rig, tailBones, W, v * B) * 0.4, smoothstep(dockTop, tailEnd, p[1])) : 0;
     coatA.set([legT, headW, muzzleT, tailT], v * 4);
     coatB.set([ear[v], furLen[v], 0, 0], v * 4);
 
@@ -101,5 +87,5 @@ export const horseCoat: CoatFunction = (dogBody, P, N, W, B, regions, furLen) =>
     const hair = Math.min(1, mane[v] + tail[v]);
     coatE.set([pale, innerEar, hair, 0], v * 4);
   }
-  return { coatA, coatB, coatC, coatD, coatE, coatF };
+  return coat;
 };

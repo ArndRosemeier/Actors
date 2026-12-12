@@ -8,7 +8,7 @@
  * is placed onto the photo's joints first (hips, neck, head, tail), then the
  * body is drawn around it.
  */
-import { type Vec3, normalize } from "@actors/core";
+import { type Vec3, normalize, sub, length as len, add, lerp3 as lerp, scaleVec3 as scale } from "@actors/core";
 import type { BodyPart, DogBody, Region } from "./dog";
 import { type Rig, resizeRig, shiftChain, turnChain } from "./rig";
 import { type Frame, type LoftKey, type Primitive, bodyDistance, box, capsule, ellipsoid, frameFrom, loft } from "./sdf";
@@ -35,9 +35,6 @@ const ORIGIN_PX = 470;
 
 /** A point measured on the photo (pixels, y down) in pack space; `x` is the offset from the midline in metres. */
 export const ph = (px: number, py: number, x = 0): Vec3 => [x, (GROUND_PX - py) * PX, (px - ORIGIN_PX) * PX];
-
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
 
 /** Scales one bone's length; the bones below it move with its tail. */
 export function stretchBone(rig: Rig, name: string, factor: number): void {
@@ -108,7 +105,6 @@ export function catRig(source: Rig): Rig {
   return rig;
 }
 
-
 /**
  * A lens (almond) shape: the intersection of two spheres offset along the frame's v axis.
  * Half width `a` along u (pointed corners), half height `b` along v, depth `a` along w.
@@ -130,10 +126,7 @@ function lens(name: string, center: Vec3, frame: Frame, a: number, b: number): P
  */
 export const CAT_FUR = 0.0075;
 
-const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const lerp = (a: Vec3, b: Vec3, t: number): Vec3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const lerp2 = (a: [number, number], b: [number, number], t: number): [number, number] => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-const scale = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
 const mirror = (p: Vec3): Vec3 => [-p[0], p[1], p[2]];
 const along = (a: Vec3, b: Vec3) => () => normalize(sub(b, a));
 const BACKWARD = () => [0, -0.2, -1] as Vec3;

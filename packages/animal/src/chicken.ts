@@ -4,7 +4,8 @@
  * common breeds. The base body is a brown laying hen (an ISA Brown type) of
  * about 0.42 m to the top of the comb; the other presets reshape and recolour it.
  */
-import type { BoneScale, ShapeOptions } from "@actors/core";
+import { clampShape, boneScales } from "./shape";
+import type { ShapeOptions } from "@actors/core";
 import type { RGB } from "./breeds";
 
 /** Body shape. Proportion values are factors around 1; morph values run 0..1 (comb and wattles -1..1). */
@@ -183,15 +184,8 @@ export const CHICKEN_PRESETS: Record<string, ChickenPreset> = {
   },
 };
 
-const clamp = (v: number, lo: number, hi: number) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo);
-
 export function sanitizeChickenShape(s: Partial<ChickenShape>): ChickenShape {
-  const out = { ...CHICKEN_DEFAULT_SHAPE };
-  for (const key of Object.keys(CHICKEN_DEFAULT_SHAPE) as (keyof ChickenShape)[]) {
-    const v = s[key];
-    if (v !== undefined) out[key] = clamp(v, ...CHICKEN_SHAPE_RANGES[key]);
-  }
-  return out;
+  return clampShape(s, CHICKEN_DEFAULT_SHAPE, CHICKEN_SHAPE_RANGES);
 }
 
 export function chickenParams(id: string): ChickenParams {
@@ -222,19 +216,12 @@ const each = (names: string[]) => names.flatMap((n) => [`${n}_L`, `${n}_R`]);
 /** Bone proportions and overall size for a shape (the bird rig's bone names). */
 export function chickenShapeOptions(shape: ChickenShape, boneNames?: string[]): ShapeOptions {
   const s = sanitizeChickenShape(shape);
-  const bones: Record<string, BoneScale> = {};
-  const put = (names: string[], scale: BoneScale) => {
-    for (const n of names) bones[n] = { len: (bones[n]?.len ?? 1) * (scale.len ?? 1), girth: (bones[n]?.girth ?? 1) * (scale.girth ?? 1) };
-  };
+  const { bones, put } = boneScales(boneNames);
   // Leg length lives in the bare shank and the drumstick.
   put(each(["AnkleLeg"]), { len: s.legs ** 1.3 });
   put(each(["LowerLeg"]), { len: s.legs ** 0.7 });
   put(["spine_2", "spine_3"], { len: s.neck });
   put(["head", "mouth_upper", "mouth_upper_tip", "mouth_lower", "mouth_lower_tip"], { len: s.head, girth: s.head });
   put(["tail_1", "tail_2", "tail_3", "tail_tip"], { len: s.tail, girth: s.tail ** 0.5 });
-  if (boneNames) {
-    const known = new Set(boneNames);
-    for (const n of Object.keys(bones)) if (!known.has(n)) delete bones[n];
-  }
   return { bones, scale: s.size };
 }

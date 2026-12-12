@@ -3,15 +3,10 @@
  * the breed presets (a big comb and long wattles for Leghorns, a heavy fluffy
  * body for Orpingtons, a small comb for rose-combed breeds).
  */
-import type { Vec3 } from "@actors/core";
+import { type Vec3, smoothstep } from "@actors/core";
 import type { ChickenBody } from "./chicken";
 import { P } from "./chicken";
 import { type Morph, type MorphInput, morph } from "./targets";
-
-const smoothstep = (a: number, b: number, x: number) => {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
 
 export function chickenMorphs(input: MorphInput, body: ChickenBody): Morph[] {
   const { weight } = input;

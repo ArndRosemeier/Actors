@@ -5,7 +5,7 @@
  * coat region. Breeds come from bone proportions and morphs on top of this
  * one mesh (see targets.ts and @actors/animal).
  */
-import { type Vec3, normalize } from "@actors/core";
+import { type Vec3, normalize, add, lerp3 as lerp } from "@actors/core";
 import { type Rig, resizeRig, shiftChain, turnChain } from "./rig";
 import { type Frame, type LoftKey, type Part, type Primitive, bodyDistance, box, capsule, ellipsoid, frameFrom, loft } from "./sdf";
 
@@ -76,8 +76,6 @@ export interface DogBody {
   whiskers?: { root: Vec3; dir: Vec3; length: number; radius: number; bone: string }[];
 }
 
-const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const lerp = (a: Vec3, b: Vec3, t: number): Vec3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const mirror = (p: Vec3): Vec3 => [-p[0], p[1], p[2]];
 const along = (a: Vec3, b: Vec3) => () => normalize([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
 const BACKWARD = () => [0, -0.25, -1] as Vec3;

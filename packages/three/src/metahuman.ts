@@ -10,7 +10,7 @@
 // MetaHumans share) through `Retargeter`, on a fitted skeleton built from the MetaHuman bones.
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { type ActorRuntime, type Clip, type PartMesh, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, computeNormals, createPose, fitProxy, proxySkin, quatFromTo } from "@actors/core";
+import { type ActorRuntime, type Clip, type PartMesh, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, add, computeNormals, createPose, fitProxy, mat3FromQuat, proxySkin, quatFromTo } from "@actors/core";
 import { clothLayerDepths, createClothMaterial, setClothLayerDepth } from "./materials";
 import { createPartGeometry, createPartMaterial } from "./parts";
 import { MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders";
@@ -3637,18 +3637,6 @@ function qmul(a: Quat, b: Quat): Quat {
 function qrot(q: Quat, v: Vec3): Vec3 {
   const p = qmul(qmul(q, [v[0], v[1], v[2], 0]), [-q[0], -q[1], -q[2], q[3]]);
   return [p[0], p[1], p[2]];
-}
-function add(a: Vec3, b: Vec3): Vec3 {
-  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-}
-function mat3FromQuat(q: Quat): Float64Array {
-  const [x, y, z, w] = q;
-  // Column-major like the rest of @actors/core (m[col * 3 + row]).
-  return new Float64Array([
-    1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w),
-    2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w),
-    2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y),
-  ]);
 }
 
 /** Per garment (its mesh data): seams and neighbours of its render vertices, for pushing it out by its thickness. */

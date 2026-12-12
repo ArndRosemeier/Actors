@@ -16,6 +16,7 @@
  * heavier jaw, a head a little small for the body, the look of age, slow heavy steps). More recipes
  * (the plague's twisted bodies) follow; they share this plan.
  */
+import { mulberry32 } from "./random";
 import type { Vec3 } from "./math";
 import type { BoneScale, ShapeOptions } from "./deform";
 
@@ -90,14 +91,8 @@ const MAX_REACH = 2.5;
 
 /** Seeded numbers (mulberry32): the stream for one `(seed, salt)`. */
 export function deformRandom(seed: number, salt = 0): () => number {
-  let a = (Math.imul(Math.floor(seed) | 0, 0x9e3779b1) ^ Math.imul(salt | 0, 0x85ebca6b) ^ 0x2545f491) >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+  const a = (Math.imul(Math.floor(seed) | 0, 0x9e3779b1) ^ Math.imul(salt | 0, 0x85ebca6b) ^ 0x2545f491) >>> 0;
+  return mulberry32(a);
 }
 
 const clamp01 = (v: number) => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);

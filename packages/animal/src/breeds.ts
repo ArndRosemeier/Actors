@@ -6,6 +6,8 @@
  * lacks have no effect on it.
  */
 
+import { clampShape } from "./shape";
+
 export type RGB = [number, number, number];
 
 /** Body shape. Proportion values are factors around 1; morph values run 0..1. */
@@ -354,15 +356,8 @@ export const PRESETS: Record<string, Record<string, BreedPreset>> = { dog: BREED
 /** The preset an animal of this kind starts with. */
 export const DEFAULT_PRESET: Record<string, string> = { dog: "wolfdog", squirrel: "grey", cat: "mainecoon", deer: "sika", horse: "bay", cow: "braunvieh", chicken: "brown" };
 
-const clamp = (v: number, lo: number, hi: number) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo);
-
 export function sanitizeShape(s: Partial<DogShape>): DogShape {
-  const out = { ...DEFAULT_SHAPE };
-  for (const key of Object.keys(DEFAULT_SHAPE) as (keyof DogShape)[]) {
-    const v = s[key];
-    if (v !== undefined) out[key] = clamp(v, ...SHAPE_RANGES[key]);
-  }
-  return out;
+  return clampShape(s, DEFAULT_SHAPE, SHAPE_RANGES);
 }
 
 /** Params for a breed preset (defaults for everything it leaves out). */

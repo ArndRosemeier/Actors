@@ -8,7 +8,7 @@
  * `saddle` bone (the rider's seat).
  */
 import { MeshoptSimplifier } from "meshoptimizer";
-import { type Vec3, normalize } from "@actors/core";
+import { type Vec3, normalize, add, sub, scaleVec3 as scale, lerp3 as lerp, dot, length as len, smoothstep } from "@actors/core";
 import type { BodyPart } from "./dog";
 import { type HorseBody, layer, ph, topLine } from "./horse";
 import { gradient, neighbours, project, relax, surfaceNets } from "./mesher";
@@ -35,17 +35,6 @@ interface Surface {
   joints: Uint16Array;
   weights: Float32Array;
 }
-
-const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const scale = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
-const lerp = (a: Vec3, b: Vec3, t: number): Vec3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
-const smoothstep = (a: number, b: number, x: number) => {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
 
 /** Signed distance (metres) to a polygon given in photo pixels, in the side (z, y) plane, less `round`. */
 function sidePolygon(px: [number, number][], round = 0): (p: Vec3) => number {
