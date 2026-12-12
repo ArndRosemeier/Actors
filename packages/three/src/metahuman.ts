@@ -13,6 +13,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { type ActorRuntime, type Clip, type PartMesh, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, add, computeNormals, createPose, fitProxy, mat3FromQuat, proxySkin, quatFromTo } from "@actors/core";
 import { clothLayerDepths, createClothMaterial, setClothLayerDepth } from "./materials";
 import { createPartGeometry, createPartMaterial } from "./parts";
+import { fitLeg, poseLeg, type LegFit } from "./legFit";
 import { MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders";
 import { RayTargets, TriangleGrid, coveredVertices, surfaceNormals } from "./coverage";
 import { type ShellCache, type ShellGarment, type ShellInput, type ShellUnder, type VertexAffine, bindShells, bodySurface, boneDualQuats, boundAffine, dqsAffine, jointAffines, lbsAffine, legHold, legShare, poseShells, seamWeld, tuckLoose, vertexNeighbours } from "./shells";
@@ -2863,13 +2864,10 @@ export class MetaHuman {
     legs.slice(0, MAX_COLLIDERS).forEach(([bone, child, girth], i) => {
       const cap = this.colliders.uCapA.value[i];
       if (!pos(bone, a) || !pos(child, b)) return void (cap.w = 0);
-      // Thigh capsules start below the hip joint so the waist and hips keep their shape; a thigh raised level
-      // (seated, crouching) starts nearer the hip, as ThreeActor's.
-      if (bone.startsWith("thigh")) {
-        const level = 1 - Math.abs(b.y - a.y) / Math.max(a.distanceTo(b), 1e-5);
-        a.lerp(b, 0.3 - 0.25 * THREE.MathUtils.smoothstep(level, 0.3, 0.8));
-      }
-      cap.set(a.x, a.y, a.z, this.legRadii.get(bone) ?? ((this.body[girth] ?? 50) / 100 / (2 * Math.PI)) * 0.95);
+      const bare = ((this.body[girth] ?? 50) / 100 / (2 * Math.PI)) * 0.95;
+      const fit = this.legRadii.get(bone) ?? { skin: bare, standing: bare, raised: bare };
+      const radius = poseLeg(a, b, bone.startsWith("thigh"), fit);
+      cap.set(a.x, a.y, a.z, radius);
       this.colliders.uCapB.value[i].copy(b);
     });
   }
@@ -2879,10 +2877,14 @@ export class MetaHuman {
    * the pack's base body as it lies on this MetaHuman, plus 12 mm). A thigh is no round tube round its bone: the
    * girth alone left the lap of a seated figure poking through robes.
    */
-  private readonly legRadii = new Map<string, number>();
+  private readonly legRadii = new Map<string, LegFit>();
   private measureLegs(): void {
     this.legRadii.clear();
     if (!this.wearing) return;
+    const garments = [...this.worn.values()].sort((a, b) => garmentLayer(a.data.def) - garmentLayer(b.data.def));
+    const first = garments.findIndex(g => g.mesh.geometry.hasAttribute("clothHeld"));
+    if (first < 0) return;
+    const inner = garments.slice(0, first);
     const { map } = this.wearing;
     const base = this.mappedBase(map);
     const a = new THREE.Vector3(), b = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Vector3();
@@ -2900,7 +2902,11 @@ export class MetaHuman {
         d.push(p.distanceTo(seg.closestPointToPoint(p, true, c)));
       }
       d.sort((x, y) => x - y);
-      if (d.length) this.legRadii.set(bone, d[Math.floor(d.length * 0.8)] + 0.012);
+      if (d.length) {
+        const skin = d[Math.floor(d.length * 0.8)] + 0.012;
+        const layers = inner.map(({ mesh }) => ({ geometry: mesh.geometry, joint: mesh.skeleton.bones.indexOf(this.bones.get(bone)!) }));
+        this.legRadii.set(bone, fitLeg(seg, skin, layers));
+      }
     }
   }
 

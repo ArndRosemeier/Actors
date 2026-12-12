@@ -82,6 +82,22 @@ const drawn = (actor: ThreeActor) => {
 };
 
 describe("crowd level", () => {
+  it.skipIf(!SLOW)("copies fitted garment offsets and normals into the compact crowd mesh", async () => {
+    const { actor } = await dressed();
+    // A detail switch restores shell rest buffers first. Inject the fit
+    // after that restoration, exactly where the compact mesh reads it.
+    const shirt = (actor.object.getObjectByName("shirt") as THREE.Mesh).geometry;
+    actor.setLod(1);
+    actor.update(0);
+    shirt.getAttribute("position").setZ(0, 0.045);
+    shirt.getAttribute("normal").setXYZ(0, 0, 1, 0);
+    actor["fillCrowd"]();
+    const { mesh, parts } = actor.crowdMesh()!;
+    const start = parts.find(p => p.name === "shirt")!.offset;
+    expect(mesh.geometry.getAttribute("position").getZ(start)).toBeCloseTo(0.045);
+    expect(mesh.geometry.getAttribute("normal").getY(start)).toBeCloseTo(1);
+  });
+
   it.skipIf(!SLOW)("draws body, garments and hair as one mesh, the hair cut by its texture and two-sided", async () => {
     const { actor } = await dressed();
     expect(drawn(actor)).toEqual(["body", "eyes", "hair", "shirt", "teeth"]);

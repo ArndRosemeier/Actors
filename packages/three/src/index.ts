@@ -18,7 +18,6 @@ import {
   type SurfaceDelta,
   bakeAxisClip,
   drawnAt,
-  fillMerged,
   fistCurls,
   lodBoneMap,
   lodForDistance,
@@ -46,6 +45,7 @@ import {
   useClipAttribute,
 } from "./materials";
 import { SkinComposer } from "./skincompose";
+import { fitLeg, poseLeg, type LegFit } from "./legFit";
 import { type ColliderUniforms, MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders";
 import { ClothSway } from "./sway";
 import { createPartMaterial, createPartMesh } from "./parts";
@@ -330,7 +330,7 @@ export class ThreeActor {
   readonly skin: SkinUniforms = createSkinUniforms();
   /** Leg capsules for skirt-like garments, updated every frame from the bones. */
   readonly colliders: ColliderUniforms = createColliderUniforms();
-  private legRadii = new Map<string, number>();
+  private legRadii = new Map<string, LegFit>();
   readonly eye: EyeUniforms = { uIrisHue: { value: -1 }, uIrisSat: { value: 1 }, uIrisLight: { value: 1 }, uPupil: { value: new THREE.Vector4(0, 0.5, 0, 0) } };
   /** The face rig's texture, unit weights and switch, shared by the actor's materials (see `setFaceRig`). */
   readonly face: FaceRigUniforms = createFaceRigUniforms();
@@ -845,6 +845,7 @@ export class ThreeActor {
     this.updateLifts();
     this.resolveCrossings(level);
     this.updateHiddenSkin();
+    if (shape?.skeleton) this.measureLegs(shape);
   }
 
   /** The current detail level (index into `lods`). */
@@ -1353,7 +1354,6 @@ export class ThreeActor {
     this.updateVisibility();
     this.measureEyes(shape);
     if (shape.skeleton && this.skeleton) this.rebind(shape.skeleton);
-    if (shape.skeleton) this.measureLegs(shape);
     if (this.crowdDirty) this.buildCrowd();
     else this.fillCrowd();
   }
@@ -1367,7 +1367,13 @@ export class ThreeActor {
 
   /** Capsule radius per leg bone: how far the body surface sits from the bone (80th percentile). */
   private measureLegs(shape: ActorShape): void {
+    this.legRadii.clear();
     const sk = shape.skeleton!;
+    const garments = this.rendered.filter(d => d.def.role === "garment" && this.shown.has(d.def.name));
+    const loose = garments.filter(d => this.usesColliders(d));
+    if (!loose.length) return;
+    const first = Math.min(...loose.map(d => this.depthOrder(d)));
+    const inner = garments.filter(d => this.depthOrder(d) < first && !this.usesColliders(d));
     const body = this.runtime.meshes.find((m) => m.def.role === "body" && !m.stencil && m.joints);
     if (!body?.joints || !body.weights) return;
     for (const [bone, child] of ThreeActor.LEGS) {
@@ -1386,7 +1392,10 @@ export class ThreeActor {
         d.push(p.distanceTo(c));
       }
       d.sort((x, y) => x - y);
-      if (d.length) this.legRadii.set(bone, d[Math.floor(d.length * 0.8)] + 0.012);
+      if (d.length) {
+        const skin = d[Math.floor(d.length * 0.8)] + 0.012;
+        this.legRadii.set(bone, fitLeg(seg, skin, inner.map(m => ({ geometry: this.meshes.get(m.def.name)!.geometry, joint: bi }))));
+      }
     }
   }
 
@@ -1431,17 +1440,12 @@ export class ThreeActor {
       this.colliders.uSway.value.set(t.x, sway.twist, t.z);
     }
     ThreeActor.LEGS.slice(0, MAX_COLLIDERS).forEach(([bone, child], i) => {
-      const r = this.legRadii.get(bone) ?? 0;
-      if (!r || !pos(bone, a) || !pos(child, b)) {
+      const fit = this.legRadii.get(bone);
+      if (!fit || !pos(bone, a) || !pos(child, b)) {
         uCapA.value[i].w = 0;
         return;
       }
-      // Thigh capsules start below the hip joint so the waist and hips keep their shape. A thigh raised
-      // level (seated, crouching) starts nearer the hip: its top then sticks out sideways from under the hips.
-      if (bone.startsWith("thigh")) {
-        const level = 1 - Math.abs(b.y - a.y) / Math.max(a.distanceTo(b), 1e-5);
-        a.lerp(b, 0.3 - 0.25 * THREE.MathUtils.smoothstep(level, 0.3, 0.8));
-      }
+      const r = poseLeg(a, b, bone.startsWith("thigh"), fit);
       uCapA.value[i].set(a.x, a.y, a.z, r);
       uCapB.value[i].copy(b);
     });
@@ -2339,7 +2343,24 @@ export class ThreeActor {
     if (!this.crowd || !this.lastShape) return;
     const g = this.crowd.mesh.geometry;
     const pos = g.getAttribute("position") as THREE.BufferAttribute, nor = g.getAttribute("normal") as THREE.BufferAttribute;
-    fillMerged(this.crowd.merged, this.lastShape, pos.array as Float32Array, nor.array as Float32Array);
+    // Compact indices refer to the original render vertices, including seam
+    // splits. Copy the fitted bind pose instead of rebuilding from raw shape
+    // plus inflate, which loses tucks, layer lifts and crossing clearances.
+    for (const { data, offset } of this.crowd.merged.parts) {
+      const source = this.meshes.get(data.def.name)!.geometry;
+      const p = source.getAttribute("position"), n = source.getAttribute("normal");
+      // Independently simplified surfaces can cut across each other.
+      // Give only already tucked points a little room under the shell,
+      // without changing the open edge or the full-detail mesh.
+      const tucked = this.tucks.get(data.def.name);
+      const inset = data.def.role === "body" ? 0.008 : data.def.source.kind === "base" ? 0.005 : 0;
+      for (let i = 0; i < data.vertices.length; i++) {
+        const v = data.vertices[i];
+        const d = tucked?.[v] ? inset : 0;
+        pos.setXYZ(offset + i, p.getX(v) - d * n.getX(v), p.getY(v) - d * n.getY(v), p.getZ(v) - d * n.getZ(v));
+        nor.setXYZ(offset + i, n.getX(v), n.getY(v), n.getZ(v));
+      }
+    }
     pos.needsUpdate = true;
     nor.needsUpdate = true;
     // The scalp under the hair follows the shape: which vertices it is, and its colour, are redone.
