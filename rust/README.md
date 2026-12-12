@@ -132,3 +132,8 @@ For a plain UV-mapped garment, bake `actors_core::cloth::Finish::sample`
 once per finish. Store the value as grey sRGB and roughness in linear green
 in a packed ORM map. Keep dyes on the vertices so differently coloured
 garments can reuse a tile. These helpers need no new packs or dependencies.
+
+For skinned cutout renderers, `portrait::scalp_coverage` transfers the scalp
+ramp to the matching head vertices. Keep the cap if the meshes do not match.
+`silhouette::Frame` provides five signed body offsets from bind-pose landmarks.
+Apply the same offsets to skin and fitted layers, with weights in −1 to 1.

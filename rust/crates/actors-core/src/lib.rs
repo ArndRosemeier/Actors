@@ -37,6 +37,7 @@ pub mod pose;
 pub mod proxy;
 pub mod retarget;
 pub mod runtime;
+pub mod silhouette;
 pub mod skeleton;
 mod source;
 pub mod subdivide;

@@ -6,7 +6,7 @@
 /// At unit material roughness this matches the 0.45 minimum of the web viewer.
 /// Accepts packed glTF occlusion/roughness/metallic RGBA8. Idempotent.
 pub fn floor_skin_roughness(orm: &mut [u8]) {
-    for px in orm.chunks_exact_mut(4) {
+    for px in orm.as_chunks_mut::<4>().0 {
         px[1] = px[1].max(115);
     }
 }
@@ -158,5 +158,59 @@ mod tests {
         }
         assert_ne!(a.texel([0.64, 0.5]), b.texel([0.64, 0.5]));
         assert_ne!(a.texel([0.55, 0.5]), Iris { slit: true, ..a }.texel([0.55, 0.5]));
+    }
+}
+
+/// Transfer the exported transparent scalp cap to the head vertices, for
+/// renderers that use cutout coverage on skinned meshes. Each cap sample
+/// contains (position, normal, U). The exporter offsets a duplicate of the
+/// head by 0.4 mm along its normal and stores the cover in U. Work in metres.
+/// Return None for an unrelated cap so a caller can keep its original mesh.
+pub fn scalp_coverage(
+    head: impl IntoIterator<Item = [f32; 3]>,
+    samples: impl IntoIterator<Item = ([f32; 3], [f32; 3], f32)>,
+) -> Option<Vec<f32>> {
+    // Sort by height. A narrow band covers floating point roundoff and UV
+    // seams without snapping to a different lock on the far side of the ear.
+    const EPS: f32 = 0.00005;
+    let mut cap: Vec<_> = samples
+        .into_iter()
+        .map(|(p, n, u)| {
+            let at: [f32; 3] = std::array::from_fn(|i| p[i] - 0.0004 * n[i]);
+            (at, 0.8 * smooth((u - 0.15) / 0.70))
+        })
+        .collect();
+    cap.sort_unstable_by(|a, b| a.0[1].total_cmp(&b.0[1]));
+    let mut found = vec![false; cap.len()];
+    let coverage = head
+        .into_iter()
+        .map(|p| {
+            let first = cap.partition_point(|(q, _)| q[1] < p[1] - EPS);
+            let mut amount = 0.0_f32;
+            for (i, (q, c)) in cap[first..].iter().enumerate() {
+                if q[1] > p[1] + EPS {
+                    break;
+                }
+                if (p[0] - q[0]).abs() < EPS && (p[2] - q[2]).abs() < EPS {
+                    found[first + i] = true;
+                    amount = amount.max(*c);
+                }
+            }
+            amount
+        })
+        .collect();
+    (!cap.is_empty() && found.iter().all(|m| *m)).then_some(coverage)
+}
+
+#[cfg(test)]
+mod scalp_tests {
+    use super::*;
+    #[test]
+    fn coverage_follows_seams_and_rejects_mismatched_caps() {
+        let cap = [([0.0, 1.7004, 0.0], [0., 1., 0.], 1.0), ([0.1, 1.6004, 0.0], [0., 1., 0.], 0.1)];
+        let crown = [0.0, 1.7, 0.0];
+        let head = [crown, [0.1, 1.6, 0.0], crown, [0.15, 1.7, 0.0]];
+        assert_eq!(scalp_coverage(head, cap), Some(vec![0.8, 0.0, 0.8, 0.0]));
+        assert!(scalp_coverage([crown], cap).is_none());
     }
 }
