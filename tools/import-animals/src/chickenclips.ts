@@ -14,7 +14,7 @@
  *   flap     stretching up and beating the wings
  *   sit      sitting down on folded legs (brooding)
  */
-import { type ClipDef, type Quat, type Vec3, normalize, quatAxisAngle, quatMul } from "@actors/core";
+import { type ClipDef, type Quat, type Vec3, normalize, quatAxisAngle, quatMul, add, sub, scaleVec3 as scale, lerp3 as lerpV, smoothstep as smooth } from "@actors/core";
 import type { Rig } from "./rig";
 import { Pose } from "./squirrelclips";
 
@@ -24,14 +24,6 @@ const X: Vec3 = [1, 0, 0], Y: Vec3 = [0, 1, 0], Z: Vec3 = [0, 0, 1];
 const SIDES = ["L", "R"] as const;
 type Side = (typeof SIDES)[number];
 
-const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const scale = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
-const lerpV = (a: Vec3, b: Vec3, t: number): Vec3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-const smooth = (a: number, b: number, x: number) => {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
 const wrap = (x: number) => x - Math.floor(x);
 /** 1 between a and b (eased in and out over `e`), else 0. */
 const hold = (a: number, b: number, x: number, e = 0.03) => smooth(a - e, a, x) * (1 - smooth(b, b + e, x));

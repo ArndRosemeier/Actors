@@ -5,6 +5,7 @@
  * - coatE: light mask, inside of the ears, where tabby stripes may show, unused
  * - coatF: stripe coordinates in stripe periods (trunk: along the body, legs: height, head: across the forehead), lower leg weight
  */
+import { smoothstep } from "@actors/core";
 import { type CoatFunction, coatRegions } from "./bodymesh";
 
 export const catCoat: CoatFunction = (body, P, N, W, B, regions, furLen) => {
@@ -17,10 +18,6 @@ export const catCoat: CoatFunction = (body, P, N, W, B, regions, furLen) => {
   const bone = (name: string) => rig.bones[rig.index.get(name)!];
   const elbowY = bone("Front_Leg_Lower_L").head[1];
   const spineY = bone("Spine_2").head[1];
-  const smoothstep = (a: number, b: number, x: number) => {
-    const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-    return t * t * (3 - 2 * t);
-  };
   for (let v = 0; v < n; v++) {
     const p = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
     const nn = [N[v * 3], N[v * 3 + 1], N[v * 3 + 2]];

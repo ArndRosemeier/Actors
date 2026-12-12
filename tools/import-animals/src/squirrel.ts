@@ -10,7 +10,7 @@
  * fingers, a round head with large side-set eyes and small upright ears, and
  * the plume tail carried up in an S over the back.
  */
-import { type Vec3, normalize } from "@actors/core";
+import { type Vec3, normalize, add, sub, scaleVec3 as scale, lerp3 as lerp } from "@actors/core";
 import type { BodyPart, DogBody, Region } from "./dog";
 import { type Rig, placeBones, resizeRig } from "./rig";
 import { type Frame, type LoftKey, type Primitive, bodyDistance, box, capsule, ellipsoid, frameFrom, loft } from "./sdf";
@@ -23,10 +23,6 @@ const P = (px: number, py: number, x = 0): Vec3 => [x, (1040 - py) * S, (800 - p
 /** Shell fur the body surface leaves room for (meters). */
 export const SQUIRREL_FUR = 0.003;
 
-const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const scale = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
-const lerp = (a: Vec3, b: Vec3, t: number): Vec3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const along = (a: Vec3, b: Vec3) => () => normalize(sub(b, a));
 const BACKWARD = () => [0, -0.25, -1] as Vec3;
 

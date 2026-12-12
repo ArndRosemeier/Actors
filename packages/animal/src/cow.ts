@@ -4,7 +4,8 @@
  * breeds. The base body is a Braunvieh (Swiss Brown) cow of about 1.40 m at
  * the withers; the other presets reshape and recolour it.
  */
-import type { BoneScale, ShapeOptions } from "@actors/core";
+import { clampShape, hoofedShapeOptions } from "./shape";
+import type { ShapeOptions } from "@actors/core";
 import type { RGB } from "./breeds";
 
 /** Body shape. Proportion values are factors around 1; morph values run 0..1 (udder -1..1). */
@@ -204,15 +205,8 @@ export const COW_PRESETS: Record<string, CowPreset> = {
   },
 };
 
-const clamp = (v: number, lo: number, hi: number) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo);
-
 export function sanitizeCowShape(s: Partial<CowShape>): CowShape {
-  const out = { ...COW_DEFAULT_SHAPE };
-  for (const key of Object.keys(COW_DEFAULT_SHAPE) as (keyof CowShape)[]) {
-    const v = s[key];
-    if (v !== undefined) out[key] = clamp(v, ...COW_SHAPE_RANGES[key]);
-  }
-  return out;
+  return clampShape(s, COW_DEFAULT_SHAPE, COW_SHAPE_RANGES);
 }
 
 export function cowParams(id: string): CowParams {
@@ -241,27 +235,7 @@ export function cowTargetWeights(shape: CowShape): Map<string, number> {
   return w;
 }
 
-const each = (names: string[]) => names.flatMap((n) => [`${n}_l`, `${n}_r`]);
-
 /** Bone proportions and overall size for a shape (the horse rig's bone names). */
 export function cowShapeOptions(shape: CowShape, boneNames?: string[]): ShapeOptions {
-  const s = sanitizeCowShape(shape);
-  const bones: Record<string, BoneScale> = {};
-  const put = (names: string[], scale: BoneScale) => {
-    for (const n of names) bones[n] = { len: (bones[n]?.len ?? 1) * (scale.len ?? 1), girth: (bones[n]?.girth ?? 1) * (scale.girth ?? 1) };
-  };
-  put(each(["front_leg_upper", "back_leg_lower"]), { len: s.legs ** 1.2, girth: s.bone });
-  put(each(["front_leg_lower", "back_leg_ankle"]), { len: s.legs ** 1.3, girth: s.bone });
-  put(each(["front_humerus", "back_leg_upper"]), { len: s.legs ** 0.6, girth: s.bone });
-  put(each(["front_leg_ankle", "front_leg_foot", "back_leg_foot", "back_leg_toe"]), { len: s.legs ** 0.5, girth: s.bone });
-  put(["spine_1", "spine_2"], { len: s.body });
-  put(["spine_4", "spine_5", "spine_6"], { len: s.neck });
-  put(["head", "nose", "head_leaf", "mouth", "mouth_tip"], { len: s.head, girth: s.head });
-  put(each(["ear_1", "ear_2", "ear_leaf"]), { len: s.ears, girth: Math.sqrt(s.ears) });
-  put(["tail_1", "tail_2", "tail_3", "tail_4", "tail_leaf"], { len: s.tail, girth: s.tail ** 0.3 });
-  if (boneNames) {
-    const known = new Set(boneNames);
-    for (const n of Object.keys(bones)) if (!known.has(n)) delete bones[n];
-  }
-  return { bones, scale: s.size };
+  return hoofedShapeOptions(sanitizeCowShape(shape), boneNames);
 }

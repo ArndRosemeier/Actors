@@ -13,7 +13,7 @@
  *
  * Renderer-free and deterministic. Axes: +Y up, +Z forward, +X = actor's left.
  */
-import type { ActorShape, MeshData, PartMesh, ShapeTask } from "@actors/core";
+import { type ActorShape, type MeshData, type PartMesh, type ShapeTask, add, sub, scaleVec3 as mul, dot, length as len, cross, lerp3, normalize as norm, mulberry32 } from "@actors/core";
 import { Builder, type Weights } from "./parts";
 import { type RobotBody, robotBody } from "./robot";
 import { AXES, type Frame, Grid, type Prim, type V3, blob, box, capsule, disc, ellipsoid, frameFrom, noise3, smax } from "./sdfgrid";
@@ -61,40 +61,14 @@ export interface SkeletalParts {
 
 // ------------------------------------------------------------------ vectors
 
-const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const mul = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
-const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const len = (a: V3) => Math.hypot(a[0], a[1], a[2]);
-const norm = (a: V3): V3 => {
-  const l = len(a) || 1;
-  return [a[0] / l, a[1] / l, a[2] / l];
-};
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const lerp3 = (a: V3, b: V3, t: number): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 /** p + Σ axis_i · k_i */
 const at3 = (p: V3, ...terms: [V3, number][]): V3 => terms.reduce((q, [a, k]) => add(q, mul(a, k)), p);
-
-class Rng {
-  private s: number;
-  constructor(seed: number) {
-    this.s = (Math.floor(seed * 4294967295) ^ 0x51ed270b) >>> 0;
-  }
-  float(): number {
-    this.s = (this.s + 0x6d2b79f5) >>> 0;
-    let t = this.s;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  }
-}
 
 // ------------------------------------------------------------------ context
 
 interface Ctx {
   body: RobotBody;
   c: SkeletalConfig;
-  rng: Rng;
   bld: Builder;
   glow: Builder;
   bone: (n: string) => number;
@@ -1101,7 +1075,7 @@ export function buildSkeletal(body: RobotBody, config: Partial<SkeletalConfig>):
   const c = sanitizeSkeletal(config);
   const sk = body.skeleton;
   const index = new Map(sk.names.map((n, i) => [n, i]));
-  const rng = new Rng(c.seed);
+  const random = mulberry32(Math.floor(c.seed * 4294967295) ^ 0x51ed270b);
   const bone = (n: string) => index.get(n) ?? -1;
   const has = (n: string) => index.has(n);
   const head = (n: string): V3 => [...sk.heads[Math.max(0, bone(n))]] as V3;
@@ -1111,7 +1085,6 @@ export function buildSkeletal(body: RobotBody, config: Partial<SkeletalConfig>):
   const ctx: Ctx = {
     body,
     c,
-    rng,
     bld: new Builder(),
     glow: new Builder(),
     bone,
@@ -1120,7 +1093,7 @@ export function buildSkeletal(body: RobotBody, config: Partial<SkeletalConfig>):
     tail,
     k: 0.85 + 0.35 * c.robust,
     s: stature / 1.75,
-    lost: (p) => rng.float() < p * c.missing,
+    lost: (p) => random() < p * c.missing,
   };
   buildSkull(ctx);
   const spine = spineCurve(ctx);

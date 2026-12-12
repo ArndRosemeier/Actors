@@ -1,6 +1,7 @@
 export * from "./format";
 export * from "./target";
 export * from "./math";
+export * from "./random";
 export * from "./skeleton";
 export * from "./proxy";
 export * from "./normals";

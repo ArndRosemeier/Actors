@@ -22,6 +22,7 @@ import {
   type TargetRef,
   encodeTarget,
   fitProxy,
+  smoothstep as smooth,
 } from "@actors/core";
 import { BlobWriter } from "./blob";
 import { fetchCached, fetchText, fetchZipEntry, fetchZipText } from "./fetch";
@@ -947,10 +948,6 @@ async function main() {
     }
     return { c, w: (maxX - minX) / 2 };
   });
-  const smooth = (a: number, b: number, x: number) => {
-    const u = Math.min(1, Math.max(0, (x - a) / (b - a)));
-    return u * u * (3 - 2 * u);
-  };
   const browRaw = blankGray(MASK_SIZE);
   for (let i = 0; i < browRaw.data.length; i++) {
     if (posImg[0].data[i] < 5) continue;

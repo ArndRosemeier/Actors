@@ -5,20 +5,9 @@
  * the short base horns, or the long sweeping horns of Highland cattle). Horn
  * vertices are found through `input.pieces` (the horn meshes).
  */
-import { type Vec3, normalize } from "@actors/core";
+import { type Vec3, normalize, add, sub, scaleVec3 as scale, dot, cross, length as len, smoothstep } from "@actors/core";
 import type { CowBody } from "./cow";
 import { type Morph, type MorphInput, morph } from "./targets";
-
-const smoothstep = (a: number, b: number, x: number) => {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
-const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const scale = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
-const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
 
 /** Nearest point on a polyline: parameter t (0 root .. 1 tip, by length) and the tangent there. */
 function onPolyline(p: Vec3, pts: Vec3[]): { t: number; at: Vec3; tangent: Vec3 } {

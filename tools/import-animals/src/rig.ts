@@ -8,7 +8,7 @@
  * their own +Y. Rolls are recovered from the joint frames, so the fitted
  * skeleton has the same bone frames as the source rig.
  */
-import { type Mat3, type Quat, type Vec3, boneRotationFromRoll, mat3Apply, mat3AxisAngle, mat3Mul, mat3Transpose, normalize } from "@actors/core";
+import { type Mat3, type Vec3, boneRotationFromRoll, mat3Apply, mat3AxisAngle, mat3FromQuat, mat3Mul, mat3Transpose, normalize, dot, cross } from "@actors/core";
 import type { Gltf } from "../../import-makehuman/src/gltf";
 import { restLocals, worldPose } from "../../import-makehuman/src/clips";
 
@@ -27,19 +27,7 @@ export interface Rig {
   index: Map<string, number>;
 }
 
-function quatToMat3(q: Quat): Mat3 {
-  const [x, y, z, w] = q;
-  // Column-major (m[c * 3 + r]), like the rest of @actors/core.
-  return new Float64Array([
-    1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w),
-    2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w),
-    2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y),
-  ]);
-}
-
 const col = (m: Mat3, c: number): Vec3 => [m[c * 3], m[c * 3 + 1], m[c * 3 + 2]];
-const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
 // blender (x, y, z) = pack (x, -z, y); P maps blender vectors to pack vectors.
 const PACK_FROM_BLENDER: Mat3 = new Float64Array([1, 0, 0, 0, 0, -1, 0, 1, 0]);
@@ -64,7 +52,7 @@ export function readRig(g: Gltf, skip: string[] = ["root"]): Rig {
   for (const j of joints) {
     let p = g.parents[j];
     while (p >= 0 && !jointSet.has(p)) p = g.parents[p];
-    const rot = quatToMat3(rest.rot[j]);
+    const rot = mat3FromQuat(rest.rot[j]);
     const head = rest.pos[j] as Vec3;
     // Connected child: offset along the parent's +Y only.
     const node = g.nodes[j];

@@ -10,7 +10,7 @@
  * parts of the same surface with long fur. A `saddle` bone (not in the source
  * rig, so no clip moves it on its own) marks where a rider sits.
  */
-import { type Vec3, normalize } from "@actors/core";
+import { type Vec3, normalize, add, sub, scaleVec3 as scale, lerp3 as lerp, dot, cross, length as len } from "@actors/core";
 import type { BodyPart, DogBody, Region } from "./dog";
 import { type Rig, type RigBone, placeBones, rollFromFrame } from "./rig";
 import { type Frame, type LoftKey, type Primitive, bodyDistance, box, capsule, ellipsoid, frameFrom, loft } from "./sdf";
@@ -38,13 +38,6 @@ export function topLine(parts: BodyPart[], z: number, x = 0): number {
   return y;
 }
 
-const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const scale = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
-const lerp = (a: Vec3, b: Vec3, t: number): Vec3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
 const mirror = (p: Vec3): Vec3 => [-p[0], p[1], p[2]];
 const along = (a: Vec3, b: Vec3) => () => normalize(sub(b, a));
 /** Body hair lies backwards and a little down. */

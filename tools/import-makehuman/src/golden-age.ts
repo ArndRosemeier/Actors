@@ -14,7 +14,7 @@
  */
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { MeshDef, ProxyDef } from "@actors/core";
+import { type MeshDef, type ProxyDef, add, sub, scaleVec3 as scale, dot, cross, length as len, lerp3 as lerp } from "@actors/core";
 import { PNG } from "pngjs";
 import { BlobWriter } from "./blob";
 import { IN, OUT, type Point, has, isArm, isLeg, neckline } from "./garments";
@@ -158,14 +158,8 @@ export class Shape {
   }
 }
 
-export const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-export const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-export const scale = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
-export const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-export const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-export const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
+export { add, sub, scale, dot, cross, len, lerp };
 export const norm = (a: Vec3): Vec3 => scale(a, 1 / (len(a) || 1));
-export const lerp = (a: Vec3, b: Vec3, t: number): Vec3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
 /** Tangent, normal and binormal along a path (parallel transport, no twisting). */
 export function pathFrames(path: Vec3[], closed: boolean): [Vec3, Vec3, Vec3][] {

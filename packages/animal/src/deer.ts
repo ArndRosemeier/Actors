@@ -3,7 +3,8 @@
  * (colours and markings for the fur material), with presets. The base body is
  * a sika hind; the other presets reshape and recolour it.
  */
-import type { BoneScale, ShapeOptions } from "@actors/core";
+import { clampShape, boneScales } from "./shape";
+import type { ShapeOptions } from "@actors/core";
 import type { RGB } from "./breeds";
 
 /** Body shape. Proportion values are factors around 1; morph values run 0..1. */
@@ -176,15 +177,8 @@ export const DEER_PRESETS: Record<string, DeerPreset> = {
   },
 };
 
-const clamp = (v: number, lo: number, hi: number) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo);
-
 export function sanitizeDeerShape(s: Partial<DeerShape>): DeerShape {
-  const out = { ...DEER_DEFAULT_SHAPE };
-  for (const key of Object.keys(DEER_DEFAULT_SHAPE) as (keyof DeerShape)[]) {
-    const v = s[key];
-    if (v !== undefined) out[key] = clamp(v, ...DEER_SHAPE_RANGES[key]);
-  }
-  return out;
+  return clampShape(s, DEER_DEFAULT_SHAPE, DEER_SHAPE_RANGES);
 }
 
 export function deerParams(id: string): DeerParams {
@@ -214,10 +208,7 @@ const each = (names: string[]) => names.flatMap((n) => SIDES.map((x) => `${n}.${
 /** Bone proportions and overall size for a shape. */
 export function deerShapeOptions(shape: DeerShape, boneNames?: string[]): ShapeOptions {
   const s = sanitizeDeerShape(shape);
-  const bones: Record<string, BoneScale> = {};
-  const put = (names: string[], scale: BoneScale) => {
-    for (const n of names) bones[n] = { len: (bones[n]?.len ?? 1) * (scale.len ?? 1), girth: (bones[n]?.girth ?? 1) * (scale.girth ?? 1) };
-  };
+  const { bones, put } = boneScales(boneNames);
   // Leg length lives in the long bones (cannons and forearm most); upper bones follow a little.
   put(each(["FrontLowerLeg", "BackLowerLeg"]), { len: s.legs ** 1.3, girth: s.bone });
   put(each(["FrontUpperLeg", "BackUpperLeg"]), { len: s.legs, girth: s.bone });
@@ -228,10 +219,6 @@ export function deerShapeOptions(shape: DeerShape, boneNames?: string[]): ShapeO
   put(["Head"], { len: s.head, girth: s.head });
   put(each(["Ear1", "Ear2", "Ear3", "Ear4"]), { len: s.ears, girth: Math.sqrt(s.ears) });
   put(["Tail1", "Tail2", "Tail3"], { len: s.tail, girth: s.tail ** 0.3 });
-  if (boneNames) {
-    const known = new Set(boneNames);
-    for (const n of Object.keys(bones)) if (!known.has(n)) delete bones[n];
-  }
   return { bones, scale: s.size };
 }
 

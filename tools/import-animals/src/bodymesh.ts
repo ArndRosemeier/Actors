@@ -4,12 +4,13 @@
  * vertex skin weights, fur direction and coat regions.
  */
 import { MeshoptSimplifier } from "meshoptimizer";
-import { type Vec3, normalize } from "@actors/core";
+import { type Vec3, normalize, dot, smoothstep } from "@actors/core";
 import { type BodyPart, type DogBody, type Region, mouthLineY } from "./dog";
 import { gradient, neighbours, project, relax, surfaceNets } from "./mesher";
+import type { Rig } from "./rig";
 import { bodyDistance } from "./sdf";
 
-export interface BodyMesh {
+export interface BodyMesh extends CoatChannels {
   positions: Float32Array;
   normals: Float32Array;
   indices: Uint32Array;
@@ -18,6 +19,10 @@ export interface BodyMesh {
   weights: Float32Array;
   /** Fur direction per vertex (unit, tangent to the surface). */
   flow: Float32Array;
+  uv: Float32Array;
+}
+
+interface CoatChannels {
   /** Per-vertex coat data, 4 floats each (see coatRegions). */
   coatA: Float32Array;
   coatB: Float32Array;
@@ -25,7 +30,6 @@ export interface BodyMesh {
   coatD: Float32Array;
   coatE: Float32Array;
   coatF: Float32Array;
-  uv: Float32Array;
 }
 
 /** Per-vertex coat data from part membership (the dog's coatRegions, or an animal's own). */
@@ -37,9 +41,26 @@ export type CoatFunction = (
   boneCount: number,
   regions: Map<Region, Float32Array>,
   furLength: Float32Array,
-) => { coatA: Float32Array; coatB: Float32Array; coatC: Float32Array; coatD: Float32Array; coatE: Float32Array; coatF: Float32Array };
+) => CoatChannels;
 
-const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+export function coatChannels(n: number): CoatChannels {
+  const channel = () => new Float32Array(n * 4);
+  return { coatA: channel(), coatB: channel(), coatC: channel(), coatD: channel(), coatE: channel(), coatF: channel() };
+}
+
+/** Normalised position along the chain, blended by skin weight. Ignore weak tail influences. */
+export function tailPosition(p: Vec3, rig: Rig, tailBones: number[], weights: Float32Array, offset: number, minWeight = 0.3): number {
+  let total = 0, along = 0;
+  for (let k = 0; k < tailBones.length; k++) {
+    const b = tailBones[k];
+    const w = weights[offset + b];
+    if (!w) continue;
+    const { t } = segmentDistance(p, rig.bones[b].head, rig.bones[b].tail);
+    total += w;
+    along += w * ((k + t) / tailBones.length);
+  }
+  return total > minWeight ? along / total : 0;
+}
 
 /** Distance from p to segment a-b, and the parameter of the closest point. */
 export function segmentDistance(p: Vec3, a: Vec3, b: Vec3): { d: number; t: number } {
@@ -348,7 +369,8 @@ export function coatRegions(body: DogBody, P: Float32Array, N: Float32Array, W: 
   const { rig, marks, eyes } = body;
   const u = body.unit ?? 1;
   const n = P.length / 3;
-  const coatA = new Float32Array(n * 4), coatB = new Float32Array(n * 4), coatC = new Float32Array(n * 4), coatD = new Float32Array(n * 4), coatE = new Float32Array(n * 4), coatF = new Float32Array(n * 4);
+  const coat = coatChannels(n);
+  const { coatA, coatB, coatC, coatD, coatE, coatF } = coat;
   // The light mask's upper edge: from just below the eyes down to the upper lip at the nose.
   const eyeY = Math.max(...eyes.map((e) => e.center[1])), eyeZ = Math.max(...eyes.map((e) => e.center[2]));
   const lineY = (z: number) => eyeY - 0.02 * u + ((z - eyeZ) * (tip[1] - 0.014 * u - (eyeY - 0.02 * u))) / (tip[2] - eyeZ);
@@ -361,10 +383,6 @@ export function coatRegions(body: DogBody, P: Float32Array, N: Float32Array, W: 
   const noseFwd = normalize(bone("Head.tip").tail.map((c, k) => c - bone("Head.tip").head[k]) as Vec3);
   const noseUp = normalize([0, noseFwd[2], -noseFwd[1]]);
   const tailBones = ["Tail_Base", "Tail_Mid", "Tail_Mid.001", "Tail_End", "Tail_Tip"].map((b) => rig.index.get(b)!);
-  const smoothstep = (a: number, b: number, x: number) => {
-    const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-    return t * t * (3 - 2 * t);
-  };
   for (let v = 0; v < n; v++) {
     const p: Vec3 = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
     const nn: Vec3 = [N[v * 3], N[v * 3 + 1], N[v * 3 + 2]];
@@ -373,15 +391,7 @@ export function coatRegions(body: DogBody, P: Float32Array, N: Float32Array, W: 
     const headW = Math.min(1, head[v] + muzzle[v] + jaw[v] + nose[v] + ear[v]);
     const muzzleT = Math.min(1, muzzle[v] + jaw[v] + nose[v]) * Math.max(0, Math.min(1, (p[2] - (stop[2] - 0.01 * u)) / (tip[2] - stop[2] + 0.01 * u)));
     // Position along the tail chain: bone order plus the position on the bone.
-    let tw = 0, tt = 0;
-    tailBones.forEach((b, k) => {
-      const w = W[v * B + b];
-      if (!w) return;
-      const { t } = segmentDistance(p, rig.bones[b].head, rig.bones[b].tail);
-      tw += w;
-      tt += w * ((k + t) / tailBones.length);
-    });
-    const tailT = tw > 0.3 ? tt / tw : 0;
+    const tailT = tailPosition(p, rig, tailBones, W, v * B);
     coatA.set([legT, headW, muzzleT, tailT], v * 4);
 
     const brow = Math.max(...marks.brows.map((b) => Math.exp(-((p[0] - b[0]) ** 2 + (p[1] - b[1]) ** 2 * 1.6 + (p[2] - b[2]) ** 2) / (2 * (0.008 * u) ** 2))));
@@ -427,7 +437,7 @@ export function coatRegions(body: DogBody, P: Float32Array, N: Float32Array, W: 
     const q: Vec3 = [p[0] - marks.nose[0], p[1] - marks.nose[1], p[2] - marks.nose[2]];
     coatF.set([q[0] / u, dot(q, noseUp) / u, dot(q, noseFwd) / u, 0], v * 4);
   }
-  return { coatA, coatB, coatC, coatD, coatE, coatF };
+  return coat;
 }
 
 /** A simple cylindrical UV layout around the body's long axis (for exports; the fur material works without UVs). */

@@ -5,7 +5,7 @@
  * morph target. Skeleton joints are vertices too (see import.ts), so ears and
  * tails that change carriage carry their bones along.
  */
-import { type Vec3, normalize } from "@actors/core";
+import { type Vec3, normalize, sub, dot, smoothstep } from "@actors/core";
 import type { Rig } from "./rig";
 
 export interface MorphInput {
@@ -27,13 +27,6 @@ export interface Morph {
   group: string;
   deltas: Float32Array;
 }
-
-const smoothstep = (a: number, b: number, x: number) => {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 /** Rotates p about the axis through `origin` (Rodrigues). */
 function rotateAbout(p: Vec3, origin: Vec3, axis: Vec3, angle: number): Vec3 {

@@ -4,13 +4,8 @@
  * Arabians: a dished face). Tack vertices carry the skin weights of the body
  * under them, so the saddle and girth follow the barrel.
  */
-import type { Vec3 } from "@actors/core";
+import { type Vec3, smoothstep } from "@actors/core";
 import { type Morph, type MorphInput, morph } from "./targets";
-
-const smoothstep = (a: number, b: number, x: number) => {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
 
 export function horseMorphs(input: MorphInput): Morph[] {
   const { weight, rig } = input;

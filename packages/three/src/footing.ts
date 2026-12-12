@@ -1,3 +1,4 @@
+import { smoothstep as smooth } from "@actors/core";
 import * as THREE from "three";
 
 /** The height of the ground at a world x/z (the host's own terrain, floors, steps). */
@@ -51,10 +52,6 @@ interface Foot {
 }
 
 const up = new THREE.Vector3(0, 1, 0);
-const smooth = (a: number, b: number, x: number) => {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
 
 /**
  * Keeps an animal's feet on the ground, whatever its size, deform or clip: a pass that runs after the pose of every frame.

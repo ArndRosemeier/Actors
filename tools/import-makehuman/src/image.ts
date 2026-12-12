@@ -1,3 +1,4 @@
+import { smoothstep as smooth } from "@actors/core";
 import { readFileSync, writeFileSync } from "node:fs";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
@@ -238,10 +239,6 @@ export function massHairPng(path: string, radius = 0.004): void {
     for (let i = 0; i < n; i++) g.data[i] = (img.data[i * 4 + c] / 255) * alpha.data[i];
     return blurGray(g, r).data;
   });
-  const smooth = (a: number, b: number, x: number) => {
-    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-    return t * t * (3 - 2 * t);
-  };
   for (let i = 0; i < n; i++) {
     const a0 = alpha.data[i], m = ab[i];
     const a = smooth(0.3, 0.55, m);

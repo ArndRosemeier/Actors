@@ -2,13 +2,8 @@
  * Deer morphs: shape changes that bone proportions can't express. Used by the
  * presets (red deer: heavier neck and longer face; roe: short face, slim).
  */
-import type { Vec3 } from "@actors/core";
+import { type Vec3, smoothstep } from "@actors/core";
 import { type Morph, type MorphInput, morph } from "./targets";
-
-const smoothstep = (a: number, b: number, x: number) => {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
 
 export function deerMorphs(input: MorphInput): Morph[] {
   const { weight, rig } = input;
