@@ -22,6 +22,9 @@ page.on("pageerror", (e) => errors.push(String(e)));
 await page.goto(url);
 await page.waitForFunction(() => window.__actors?.ready, null, { timeout: 180000 });
 
+// Drive each pose explicitly below. Rendering intermediate frames in the
+// background consumes software GPU time and can advance the animation.
+await page.evaluate(() => window.__actors.stage.renderer.setAnimationLoop(null));
 const POSES = samplePoses(process.env.POSES);
 const BODIES = { f: 0.1, m: 0.9 };
 const bodies = (process.env.BODIES ?? "f,m").split(",");
@@ -55,6 +58,7 @@ await page.evaluate(() => {
 });
 
 const outfits = process.env.OUTFITS ? process.env.OUTFITS.split(",") : await page.evaluate(() => window.__actors.character.catalog.outfits.map((o) => o.id).filter((o) => o !== "nude"));
+if (!outfits.length) throw new Error("No outfits loaded for clipping measurement");
 const report = [];
 // NOFIX=1: measure without the layer fixes (coverage cut and crossing resolver), for a before/after.
 if (process.env.NOFIX) await page.evaluate(() => (window.__actors.character.actor.layerFit = false));
@@ -92,5 +96,5 @@ for (const r of report) {
 }
 console.log("\nBy pair (inside -> around): vertices through, deepest mm");
 for (const [k, p] of [...pairs].sort((a, b) => b[1].count - a[1].count).slice(0, 30)) console.log(`${String(p.count).padStart(6)} ${String(p.maxMm).padStart(6)}  ${k}`);
-if (errors.length) console.log("errors:", errors);
 await browser.close();
+if (errors.length) throw new Error(errors.join("\n"));

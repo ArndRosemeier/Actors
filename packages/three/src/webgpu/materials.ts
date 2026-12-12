@@ -507,6 +507,30 @@ const collidersGraph = once(() => {
       swayO.assign(o);
       p.assign(vec3(pivot.x.add(c.mul(rx)).add(s.mul(rz)).add(o.x), p.y.add(dot(o, o).div(hang.mul(2))), pivot.z.add(c.mul(rz)).sub(s.mul(rx)).add(o.y)));
     });
+    // Match colliders.ts DRAPE before capsule push. Rotate cloth beyond
+    // each raised knee down as one layer stack, preserving the spacing.
+    for (let i = 0; i < capA.length; i += 2) {
+      const r = capA[i].w, b = capB[i];
+      const ab = b.sub(capA[i].xyz).toVar();
+      const axis = ab.div(max(ab.length(), 1e-5)).toVar();
+      const level = smoothstep(0.35, 0.75, float(1).sub(abs(axis.y))).toVar();
+      const flat = vec3(axis.x, 0, axis.z);
+      const fl = flat.length().toVar();
+      If(r.greaterThan(0).and(level.greaterThan(0)).and(fl.greaterThanEqual(1e-4)), () => {
+        const fwd = flat.div(fl).toVar();
+        const rel = p.sub(b).toVar();
+        const along = dot(rel, fwd).toVar();
+        const past = along.sub(r).toVar();
+        If(past.greaterThan(0), () => {
+          const lat = rel.sub(fwd.mul(along)).mul(vec3(1, 0, 1));
+          const k = level.mul(float(1).sub(smoothstep(r.mul(1.6), r.mul(3), lat.length())));
+          const angle = k.mul(1.45).mul(smoothstep(r.negate(), 0, rel.y)).toVar();
+          const c = cos(angle), s = sin(angle);
+          const f2 = past.mul(c).add(rel.y.mul(s)), y2 = rel.y.mul(c).sub(past.mul(s));
+          p.addAssign(fwd.mul(f2.sub(past)).add(vec3(0, y2.sub(rel.y), 0)));
+        });
+      });
+    }
     const out = p.sub(center).mul(vec3(1, 0, 1)).toVar();
     const n = select(out.length().greaterThan(1e-4), normalize(out), vec3(0, 0, 1)).toVar();
     for (let i = 0; i < capA.length; i++) {
