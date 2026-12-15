@@ -11,7 +11,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { type ActorRuntime, type Clip, type PartMesh, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, add, computeNormals, createPose, fitProxy, mat3FromQuat, proxySkin, quatFromTo } from "@actors/core";
-import { clothLayerDepths, createClothMaterial, setClothLayerDepth } from "./materials";
+import { type ClothTintUniforms, clothLayerDepths, createClothMaterial, setClothLayerDepth } from "./materials";
 import { createPartGeometry, createPartMaterial } from "./parts";
 import { fitLeg, poseLeg, type LegFit } from "./legFit";
 import { MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders";
@@ -2958,6 +2958,8 @@ export class MetaHuman {
     const meanLum = 0.2126 * mean.r + 0.7152 * mean.g + 0.0722 * mean.b;
     const kit = this.set.materials;
     const mat = kit.cloth(color, def.material.roughness ?? 0.7, fabric, garmentLayer(def), tex("color", true), tex("normal", false), meanLum);
+    const tint = this.tints.get(def.name);
+    if (tint != null) tintCloth(mat, tint);
     // Skirt-skinned garments hang between the legs; leg capsules keep the legs from piercing them.
     const blended = def.source.kind === "proxy" && runtime.manifest.proxies.find((p) => p.name === (def.source as { proxy: string }).proxy)?.legBlend;
     return blended ? kit.colliders(mat, this.colliders) : mat;
@@ -3127,6 +3129,61 @@ export class MetaHuman {
     }
   }
 
+  // ------------------------------------------------------------------ games that pose the bones themselves
+  /**
+   * The body's skeleton: every joint clips and a game pose (the FACIAL_* joints of the face ride on `head`). Its
+   * `boneInverses` are the bind pose in world space as it was at the last shape change (see `restMatrix` for the
+   * rest pose in model space).
+   */
+  get skeleton(): THREE.Skeleton {
+    return this.bodyMesh.skeleton;
+  }
+
+  /** A joint's rest pose in model space (relative to `object`, after body controls and race), or undefined. */
+  restMatrix(name: string): THREE.Matrix4 | undefined {
+    const b = this.bones.get(name);
+    return b && this.restModel.get(b);
+  }
+
+  /**
+   * The fitted skeleton clips are retargeted onto (Actors' convention; fingers and toes are named `own:<bone>` unless
+   * `setClipFingers`). A new one after every shape change. Retarget with `METAHUMAN_RETARGET`.
+   */
+  get fittedSkeleton(): FittedSkeleton {
+    return this.fitted;
+  }
+
+  /** The skinned meshes drawn now: body, face (head, eyes, teeth, lashes), hair cards, outfit, parts and worn garments. */
+  get meshes(): THREE.SkinnedMesh[] {
+    const out: THREE.SkinnedMesh[] = [];
+    this.object.traverse((o) => {
+      if ((o as THREE.SkinnedMesh).isSkinnedMesh) out.push(o as THREE.SkinnedMesh);
+    });
+    return out;
+  }
+
+  /**
+   * Call after posing the bones without `play` (a game's own animation, ragdolls, IK): held weapons, the leg
+   * capsules of skirts and the garment shells follow the pose, as `update` does for a clip.
+   */
+  posed(): void {
+    this.holds.update();
+    this.updateColliders();
+    this.updateShells();
+  }
+
+  private readonly tints = new Map<string, THREE.ColorRepresentation | null>();
+
+  /**
+   * Recolours a worn Actors garment (sRGB hex or THREE.Color), keeping its texture's shading pattern, as
+   * `ThreeActor.setGarmentColor` does; null restores its own colours. Also applies to garments worn later.
+   */
+  setGarmentColor(name: string, color: THREE.ColorRepresentation | null): void {
+    this.tints.set(name, color);
+    const mat = this.worn.get(name)?.mesh.material as THREE.Material | undefined;
+    if (mat) tintCloth(mat, color);
+  }
+
   // ------------------------------------------------------------------ animation
   /** Fitted skeleton (Actors' convention: model space, +Y along each bone) for the retargeter. */
   private buildFitted(): void {
@@ -3175,7 +3232,7 @@ export class MetaHuman {
     };
     this.fittedBones = bones;
     this.fittedWorld = worldQ;
-    if (this.clip) this.retargeter = new Retargeter(this.fitted, this.clip, RETARGET);
+    if (this.clip) this.retargeter = new Retargeter(this.fitted, this.clip, METAHUMAN_RETARGET);
   }
   private fittedWorld: Quat[] = [];
 
@@ -3216,7 +3273,7 @@ export class MetaHuman {
   play(clip: Clip): void {
     this.clip = clip;
     this.time = 0;
-    this.retargeter = new Retargeter(this.fitted, clip, RETARGET);
+    this.retargeter = new Retargeter(this.fitted, clip, METAHUMAN_RETARGET);
   }
 
   stop(): void {
@@ -3300,7 +3357,7 @@ export class MetaHuman {
  * stand flat-footed at rest, but MetaHuman's ankle-to-ball bone slopes differently from the Actors foot bone, so
  * turning it onto the clip's direction pitched the toes into the floor.
  */
-const RETARGET: RetargetOptions = { inPlace: "drift", align: (b) => LIMB_BONES.test(b) && !/^foot_[lr]$/.test(b) };
+export const METAHUMAN_RETARGET: RetargetOptions = { inPlace: "drift", align: (b) => LIMB_BONES.test(b) && !/^foot_[lr]$/.test(b) };
 
 /** MetaHuman finger and toe bones: not driven by Actors clips. */
 const OWN_POSE = /^(thumb|index|middle|ring|pinky)_(metacarpal|0[1-3])_[lr]$|^(bigtoe|indextoe|middletoe|ringtoe|littletoe)_0[1-3]_[lr]$|^ball_[lr]$/;
@@ -3789,4 +3846,12 @@ function smoothNormals(normals: Float32Array, nb: { start: Uint32Array; list: Ui
     cur = next;
   }
   return cur;
+}
+
+/** Sets a garment material's tint (`userData.tint`, both material kits); null takes it off. */
+function tintCloth(mat: THREE.Material, color: THREE.ColorRepresentation | null): void {
+  const u = mat.userData.tint as ClothTintUniforms | undefined;
+  if (!u) return;
+  u.uTintMix.value = color === null ? 0 : 1;
+  if (color !== null) u.uTint.value.set(color);
 }
