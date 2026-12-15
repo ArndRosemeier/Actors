@@ -36,3 +36,10 @@ opt-level = 2
 [workspace.lints.clippy]
 # Index loops mirror the TypeScript runtime's flat-array code, which keeps the port easy to check.
 needless_range_loop = "allow"
+
+# Engine runs patched copies of wgpu and wgpu-core (render bundles freed when dropped, a
+# live-resource report). A [patch] only applies in the workspace that declares it, so the
+# adapter takes Engine's copies the same way Engine does. Remove this when Engine drops its patch.
+[patch.crates-io]
+wgpu = { git = "https://github.com/ArndRosemeier/Engine", branch = "main" }
+wgpu-core = { git = "https://github.com/ArndRosemeier/Engine", branch = "main" }
