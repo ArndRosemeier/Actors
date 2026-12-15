@@ -6,6 +6,7 @@ import * as THREE from "three";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import type { Clip } from "@actors/core";
 import { SKIN_MIN_ROUGHNESS, type MetaHuman } from "./metahuman";
+import { skinInfluenceSets } from "./metahumanExpressions";
 import { garmentLayer } from "./layers";
 
 /** Sidecar of a garment glb (`garments/<id>.json`). */
@@ -464,7 +465,7 @@ function mergedMesh(rig: GameRig, sources: { mesh: THREE.Mesh; index?: ArrayLike
     });
     const P = g.getAttribute("position"), N = g.getAttribute("normal"), U = g.getAttribute("uv");
     const skinned = (mesh as THREE.SkinnedMesh).isSkinnedMesh ? (mesh as THREE.SkinnedMesh) : null;
-    const SI = skinned && g.getAttribute("skinIndex"), SW = skinned && g.getAttribute("skinWeight");
+    const skinSets = skinned ? skinInfluenceSets(g) : [];
     let owner: THREE.Object3D | null = mesh.parent;
     while (owner && !(owner as THREE.Bone).isBone) owner = owner.parent;
     const fixed = owner ? rig.target(owner) : 0;
@@ -476,12 +477,17 @@ function mergedMesh(rig: GameRig, sources: { mesh: THREE.Mesh; index?: ArrayLike
       nor.push(v.x, v.y, v.z);
       uv.push(U ? U.getX(i) : 0, U ? U.getY(i) : 0);
       const w = new Map<number, number>();
-      if (SI && SW) {
-        for (let k = 0; k < 4; k++) {
-          const wt = SW.getComponent(i, k);
-          if (!(wt > 0)) continue;
-          const t = rig.target(skinned!.skeleton.bones[SI.getComponent(i, k)]);
-          w.set(t, (w.get(t) ?? 0) + wt);
+      if (skinSets.length) {
+        for (let s = 0; s < skinSets.length; s++) {
+          const { index: SI, weight: SW } = skinSets[s];
+          for (let k = 0; k < 4; k++) {
+            const wt = SW.getComponent(i, k);
+            if (!(wt > 0)) continue;
+            const bone = skinned!.skeleton.bones[SI.getComponent(i, k)];
+            if (!bone) continue;
+            const t = rig.target(bone);
+            w.set(t, (w.get(t) ?? 0) + wt);
+          }
         }
       }
       if (!w.size) w.set(fixed, 1);

@@ -2951,5 +2951,6 @@ function bindSkeleton(mesh: THREE.SkinnedMesh, skeleton: THREE.Skeleton): void {
   if (before !== undefined && before !== skeleton.bones.length) mesh.dispatchEvent({ type: "dispose" } as never);
 }
 export * from "./metahuman";
+export * from "./metahumanExpressions";
 export * from "./metahumanExport";
 export * from "./metahumanRace";
