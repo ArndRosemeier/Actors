@@ -23,6 +23,7 @@ import { GLSL_NOISE, GLSL_PATTERN, SKIN_PATTERNS, type SkinPatternId } from "./r
 import { type EarFrame, type MetaHumanRace, type RaceRegion, type RegionFrame, RaceMap, earFrame, earTip, raceShapes, regionEdit, regionFrames } from "./metahumanRace";
 import { type HoldOptions, Holds, type Side } from "./hold";
 import { type ExpressionBlendshapeSlice, type ExpressionSparseDelta, type FaceTopology, addExpressionBlendshape, buildFaceTopology, skinInfluenceSets, skinVerticesAllInfluences, unfoldExpressionField } from "./metahumanExpressions";
+import { DEFAULT_HEAD_HEIGHT, scalpCoverFromCount, scalpCoverageRadius } from "./metahumanHair";
 import type { GripMark } from "@actors/core";
 
 export interface MetaHumanControl {
@@ -1412,19 +1413,38 @@ export class MetaHuman {
   }
 
   /**
-   * Hair on the scalp: where scalp hair cards root (card points within 6 mm of the head's skin), the head's base
-   * colour turns toward a darkened hair colour, as MetaHuman's scalp textures do; without it the skin shows
-   * bare between the cards. One float per head vertex (smoothed over the mesh), read by the head material.
+   * Hair on the scalp: where scalp hair cards root (card points within a scale-aware radius of the head's skin,
+   * see `scalpCoverageRadius`), the head's base colour turns toward a darkened hair colour, as MetaHuman's scalp
+   * textures do; without it the skin shows bare between the cards. One float per head vertex (smoothed over the
+   * mesh), read by the head material.
    */
   private updateScalp(): void {
     const heads = this.deformables.filter((d) => d.part === "face" && (d.mesh.material as THREE.Material).name === "head");
     if (!heads.length) return;
     // scalp hair only: brows and beards are fine hairs whose cards lie on the skin and read well without it
     const cards = this.cards.filter((c) => c.kind === "hair");
-    const R = 0.006;
+    const v = new THREE.Vector3();
+    const chinMask = this.set.regionMask("chin");
+    let topY = -Infinity;
+    let chinY = Infinity;
+    for (const def of heads) {
+      const pos = def.mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(def.toModel);
+        if (v.y > topY) topY = v.y;
+        if (chinMask && def.geo.length && (chinMask[def.geo[i]] ?? 0) > 0.5 && v.y < chinY) chinY = v.y;
+      }
+    }
+    const headRestY = this.jointRest.get("head")?.y;
+    const headSpan =
+      Number.isFinite(topY) && Number.isFinite(chinY) && topY - chinY > 0.05
+        ? topY - chinY
+        : Number.isFinite(topY) && headRestY !== undefined && topY > headRestY + 0.03
+          ? (topY - headRestY) * 1.55
+          : DEFAULT_HEAD_HEIGHT;
+    const R = scalpCoverageRadius(headSpan);
     const grid = new Map<string, number[]>();
     const key = (x: number, y: number, z: number) => `${Math.floor(x / R)},${Math.floor(y / R)},${Math.floor(z / R)}`;
-    const v = new THREE.Vector3();
     for (const c of cards) {
       const pos = c.mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
       for (let i = 0; i < pos.count; i++) {
@@ -1456,8 +1476,7 @@ export class MetaHuman {
                   if (ex * ex + ey * ey + ez * ez < R * R) count++;
                 }
               }
-          // card points within 6 mm of the skin: one or two = a stray card end, several = hair rooted here
-          cover[i] = Math.min(1, Math.max(0, (count - 1) / 6));
+          cover[i] = scalpCoverFromCount(count);
         }
         smoothOver(g, cover, def.weld, 3);
       }
@@ -1931,6 +1950,7 @@ export class MetaHuman {
     this.rebind();
     this.shapeCards(this.cards);
     this.placeCards();
+    if (this.cards.length) this.updateScalp();
     this.expressionFields = undefined; // posed again for the new shape when an expression is next shown
     if (Object.keys(this.expression).length) this.buildExpressions();
     this.buildFitted();
