@@ -7,7 +7,18 @@ import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import type { Clip } from "@actors/core";
 import { SKIN_MIN_ROUGHNESS, type MetaHuman } from "./metahuman";
 import { skinInfluenceSets } from "./metahumanExpressions";
+import {
+  HAIR_TEXTURE_MAX_SIZE,
+  NEUTRAL_HAIR_BASE_HEX,
+  type HairRgbaImage,
+  type LongHairJoints,
+  dilateAndResizeHairRgba,
+  encodeRgbaPng,
+  longHairSkinWeights,
+} from "./metahumanHair";
 import { garmentLayer } from "./layers";
+
+export { NEUTRAL_HAIR_BASE_HEX };
 
 /** Sidecar of a garment glb (`garments/<id>.json`). */
 export interface GarmentExportInfo {
@@ -155,10 +166,90 @@ function plainMaterials(root: THREE.Object3D): () => void {
   return () => undo.forEach((u) => u());
 }
 
+/**
+ * Replaces the encoded PNG bufferViews of named materials' baseColorTextures inside a GLB with
+ * straight-alpha PNG bytes so Canvas 2D's premultiplied alpha backing store cannot zero out
+ * dilated RGB on `A == 0` pixels.
+ */
+function replaceGlbMaterialPngs(file: ArrayBuffer, pngByMaterial: Map<string, Uint8Array>): ArrayBuffer {
+  if (!pngByMaterial.size) return file;
+  const dv = new DataView(file);
+  const jsonLen = dv.getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(new Uint8Array(file, 20, jsonLen)));
+  const binStart = 20 + jsonLen + 8;
+  const views: { byteOffset?: number; byteLength: number; byteStride?: number; target?: number; buffer: number }[] = json.bufferViews ?? [];
+  const replaceView = new Map<number, Uint8Array>();
+  for (const mat of json.materials ?? []) {
+    const png = typeof mat.name === "string" ? pngByMaterial.get(mat.name) : undefined;
+    const texIdx = mat.pbrMetallicRoughness?.baseColorTexture?.index;
+    if (!png || texIdx === undefined) continue;
+    const imgIdx = json.textures?.[texIdx]?.source;
+    const img = imgIdx !== undefined ? json.images?.[imgIdx] : undefined;
+    if (!img || img.bufferView === undefined) continue;
+    img.mimeType = "image/png";
+    replaceView.set(img.bufferView, png);
+  }
+  if (!replaceView.size) return file;
+
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  const add = (bytes: Uint8Array): number => {
+    const pad = (4 - (length % 4)) % 4;
+    if (pad) (chunks.push(new Uint8Array(pad)), (length += pad));
+    const at = length;
+    chunks.push(bytes);
+    length += bytes.length;
+    return at;
+  };
+  for (let i = 0; i < views.length; i++) {
+    const v = views[i];
+    const bytes = replaceView.get(i) ?? new Uint8Array(file, binStart + (v.byteOffset ?? 0), v.byteLength);
+    v.byteOffset = add(bytes);
+    v.byteLength = bytes.byteLength;
+  }
+  json.buffers = [{ byteLength: length + ((4 - (length % 4)) % 4) }];
+  const bin = new Uint8Array(json.buffers[0].byteLength);
+  let o = 0;
+  for (const c of chunks) (bin.set(c, o), (o += c.length));
+  let text = new TextEncoder().encode(JSON.stringify(json));
+  const jpad = (4 - (text.length % 4)) % 4;
+  if (jpad) text = new Uint8Array([...text, ...new Array(jpad).fill(0x20)]);
+  const total = 12 + 8 + text.length + 8 + bin.length;
+  const out = new ArrayBuffer(total);
+  const w = new DataView(out);
+  w.setUint32(0, 0x46546c67, true);
+  w.setUint32(4, 2, true);
+  w.setUint32(8, total, true);
+  w.setUint32(12, text.length, true);
+  w.setUint32(16, 0x4e4f534a, true);
+  new Uint8Array(out, 20, text.length).set(text);
+  w.setUint32(20 + text.length, bin.length, true);
+  w.setUint32(24 + text.length, 0x004e4942, true);
+  new Uint8Array(out, 28 + text.length).set(bin);
+  return out;
+}
+
 async function glb(root: THREE.Object3D, animations: THREE.AnimationClip[] = []): Promise<ArrayBuffer> {
   const restore = plainMaterials(root);
+  const straightPngs = new Map<string, Uint8Array>();
+  const pending: Promise<void>[] = [];
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.visible) return;
+    for (const m of ([] as THREE.Material[]).concat(mesh.material)) {
+      const mat = m as THREE.MeshStandardMaterial;
+      const raw = mat.map?.userData?.straightAlphaRgba as HairRgbaImage | undefined;
+      if (!raw || !mat.name || straightPngs.has(mat.name)) continue;
+      const name = mat.name;
+      pending.push(encodeRgbaPng(raw.data, raw.width, raw.height).then((png) => void straightPngs.set(name, png)));
+    }
+  });
   try {
-    return sparseMorphs((await new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: true, animations })) as ArrayBuffer);
+    const [exported] = await Promise.all([
+      new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: true, animations }) as Promise<ArrayBuffer>,
+      Promise.all(pending),
+    ]);
+    return sparseMorphs(replaceGlbMaterialPngs(exported, straightPngs));
   } finally {
     restore();
   }
@@ -429,20 +520,50 @@ function gameRig(mh: MetaHuman, keep: (name: string) => boolean): GameRig {
   return { holder, list, target, toModel };
 }
 
+function resolveHairRig(rig: GameRig): { headY: number; neck1Y?: number; spineY?: number; joints: LongHairJoints } | null {
+  rig.holder.updateMatrixWorld(true);
+  const byName = new Map<string, number>();
+  rig.list.forEach((b, i) => byName.set(b.name, i));
+  const head = byName.get("head");
+  if (head === undefined) return null;
+  const yOf = (i: number | undefined): number | undefined =>
+    i === undefined ? undefined : new THREE.Vector3().setFromMatrixPosition(rig.list[i].matrixWorld).y;
+  const headY = yOf(head)!;
+  const neck2 = byName.get("neck_02");
+  const neck1 = byName.get("neck_01");
+  const spine = byName.get("spine_05") ?? byName.get("spine_04") ?? byName.get("spine_03");
+  const neck2Y = yOf(neck2);
+  const neck1Y = yOf(neck1);
+  const spineY = yOf(spine);
+  return {
+    headY,
+    neck1Y,
+    spineY,
+    joints: { head, neck2, neck1, spine, neck2Y, neck1Y },
+  };
+}
+
 /**
  * One skinned mesh on the rig from several meshes of the MetaHuman at rest (first one first, so its vertex numbers
  * stay): points in model space, skin moved onto the kept joints (four strongest), one material group per source
- * material. A plain mesh under a bone (hair cards) follows that bone.
+ * material. A plain mesh under a bone (hair cards) follows that bone, with hanging scalp hair (`longHair`) blended
+ * down through neck and upper-spine bones via `longHairSkinWeights`.
  */
-function mergedMesh(rig: GameRig, sources: { mesh: THREE.Mesh; index?: ArrayLike<number> }[], name: string, extra?: ExtraMorphs): THREE.SkinnedMesh {
+function mergedMesh(
+  rig: GameRig,
+  sources: { mesh: THREE.Mesh; index?: ArrayLike<number>; longHair?: boolean }[],
+  name: string,
+  extra?: ExtraMorphs,
+): THREE.SkinnedMesh {
   const pos: number[] = [], nor: number[] = [], uv: number[] = [], ji: number[] = [], jw: number[] = [], idx: number[] = [];
   const materials: THREE.Material[] = [];
   const groups: [number, number, number][] = [];
   const v = new THREE.Vector3();
+  const hairRig = sources.some((s) => s.longHair) ? resolveHairRig(rig) : null;
   // morph targets (facial expressions) of any source, by name; sources without one add zeros
   const morphNames = [...new Set(sources.flatMap(({ mesh }) => [...Object.keys(mesh.morphTargetDictionary ?? {}), ...(extra?.get(mesh)?.keys() ?? [])]))];
   const morphs = morphNames.map(() => [] as number[]);
-  for (const { mesh, index } of sources) {
+  for (const { mesh, index, longHair } of sources) {
     const g = mesh.geometry;
     const base = pos.length / 3;
     const m = rig.toModel.clone().multiply(mesh.matrixWorld);
@@ -471,6 +592,7 @@ function mergedMesh(rig: GameRig, sources: { mesh: THREE.Mesh; index?: ArrayLike
     const fixed = owner ? rig.target(owner) : 0;
     for (let i = 0; i < P.count; i++) {
       v.fromBufferAttribute(P, i).applyMatrix4(m);
+      const vy = v.y;
       pos.push(v.x, v.y, v.z);
       if (N) v.fromBufferAttribute(N, i).applyMatrix3(nm).normalize();
       else v.set(0, 1, 0);
@@ -490,7 +612,15 @@ function mergedMesh(rig: GameRig, sources: { mesh: THREE.Mesh; index?: ArrayLike
           }
         }
       }
-      if (!w.size) w.set(fixed, 1);
+      if (!w.size) {
+        if (longHair && hairRig) {
+          for (const bw of longHairSkinWeights(vy, hairRig.headY, hairRig.neck1Y, hairRig.spineY, hairRig.joints)) {
+            w.set(bw.index, (w.get(bw.index) ?? 0) + bw.weight);
+          }
+        } else {
+          w.set(fixed, 1);
+        }
+      }
       const top = [...w].sort((a, b) => b[1] - a[1]).slice(0, 4);
       const sum = top.reduce((s, [, x]) => s + x, 0);
       for (let k = 0; k < 4; k++) (ji.push(top[k]?.[0] ?? 0), jw.push(top[k] ? top[k][1] / sum : 0));
@@ -595,26 +725,36 @@ function faceSliderMorphs(mh: MetaHuman, rig: GameRig, collect: () => THREE.Mesh
 }
 
 /** Pixels of a render target as a texture the exporter can write (sRGB bytes, rows as rendered). */
-function readTexture(renderer: THREE.WebGLRenderer, rt: THREE.WebGLRenderTarget, like: THREE.Texture): THREE.Texture {
+function readHairTexture(
+  renderer: THREE.WebGLRenderer,
+  rt: THREE.WebGLRenderTarget,
+  like: THREE.Texture,
+  cutoff: number,
+): THREE.Texture {
   const { width, height } = rt;
   const px = new Uint8Array(width * height * 4);
   renderer.readRenderTargetPixels(rt, 0, 0, width, height, px);
-  const t = new THREE.DataTexture(px, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
+  const resized = dilateAndResizeHairRgba(px, width, height, HAIR_TEXTURE_MAX_SIZE, cutoff);
+  const t = new THREE.DataTexture(resized.data, resized.width, resized.height, THREE.RGBAFormat, THREE.UnsignedByteType);
   t.colorSpace = THREE.SRGBColorSpace;
   t.flipY = false;
   t.wrapS = like.wrapS;
   t.wrapT = like.wrapT;
   t.repeat.copy(like.repeat);
   t.offset.copy(like.offset);
-  return drawable(t);
+  const out = drawable(t);
+  // Keep exact straight-alpha dilated pixels so glb() writes a straight-alpha PNG without Canvas 2D premultiply.
+  out.userData.straightAlphaRgba = resized;
+  return out;
 }
 
 /**
  * A groom's card texture (coverage atlas: strand seed in red, shade in green, coverage in alpha; MetaHuman's hair
  * material makes the colour in its shader) as a plain colour map: the strands' light and dark in grey (sRGB bytes)
- * with the coverage as alpha, so the colour is the material's base colour factor alone (and a game recolours by it).
+ * with edge-dilated RGB and coverage-preserved alpha downsampled to `<= 512×512`, so the colour is the material's
+ * base colour factor alone (and a game recolours by it).
  */
-function hairColourMap(map: THREE.Texture): THREE.Texture {
+function hairColourMap(map: THREE.Texture, cutoff = 0.3): THREE.Texture {
   const img = map.image as { width: number; height: number };
   const renderer = new THREE.WebGLRenderer({ antialias: false });
   const rt = new THREE.WebGLRenderTarget(img.width, img.height, { depthBuffer: false });
@@ -640,7 +780,7 @@ function hairColourMap(map: THREE.Texture): THREE.Texture {
   try {
     renderer.setRenderTarget(rt);
     renderer.render(quad, new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1));
-    return readTexture(renderer, rt, map);
+    return readHairTexture(renderer, rt, map, cutoff);
   } finally {
     renderer.setRenderTarget(null);
     mat.dispose();
@@ -773,13 +913,19 @@ function rampTexture(): THREE.Texture {
 
 async function groomGlbs(mh: MetaHuman, rig: GameRig, extra?: ExtraMorphs): Promise<GroomExport[]> {
   const out: GroomExport[] = [];
-  const maps = new Map<THREE.Texture, THREE.Texture>();
+  const maps = new Map<string, THREE.Texture>();
   for (const { kind, groom, meshes } of groomPieces(mh)) {
     const shown = meshes.map((m) => m.visible);
     meshes.forEach((m) => (m.visible = true)); // under a hood the hair is hidden; the game decides
-    // scalp hair cards bring the scalp's shade under them (material "scalp")
-    const cap = kind === "hair" && groom.includes("_") ? scalpCap(mh, rig, extra) : undefined;
-    const merged = mergedMesh(rig, [...meshes.map((mesh) => ({ mesh })), ...(cap ? [{ mesh: cap as THREE.Mesh }] : [])], kind, extra);
+    // scalp hair cards bring the scalp's shade under them (material "scalp") and blend hanging tips down neck/spine
+    const isScalpHair = kind === "hair" && groom.includes("_");
+    const cap = isScalpHair ? scalpCap(mh, rig, extra) : undefined;
+    const merged = mergedMesh(
+      rig,
+      [...meshes.map((mesh) => ({ mesh, longHair: isScalpHair })), ...(cap ? [{ mesh: cap as THREE.Mesh }] : [])],
+      kind,
+      extra,
+    );
     meshes.forEach((m, i) => (m.visible = shown[i]));
     const source = ([] as THREE.Material[]).concat(meshes[0].material)[0] as THREE.MeshStandardMaterial;
     const colour = source.color.clone();
@@ -797,8 +943,10 @@ async function groomGlbs(mh: MetaHuman, rig: GameRig, extra?: ExtraMorphs): Prom
       continue;
     }
     const factor: [number, number, number] = [Math.min(1, colour.r * 1.35), Math.min(1, colour.g * 1.35), Math.min(1, colour.b * 1.35)];
-    let map = source.map ? maps.get(source.map) : undefined;
-    if (source.map && !map) maps.set(source.map, (map = hairColourMap(source.map)));
+    const cutoff = source.alphaTest > 0 ? source.alphaTest : 0.3;
+    const mapKey = source.map ? `${source.map.uuid}:${cutoff}` : "";
+    let map = source.map ? maps.get(mapKey) : undefined;
+    if (source.map && !map) maps.set(mapKey, (map = hairColourMap(source.map, cutoff)));
     const material = new THREE.MeshStandardMaterial({
       name: kind,
       color: new THREE.Color(factor[0], factor[1], factor[2]), // linear, like the factor
@@ -955,7 +1103,15 @@ export async function exportMetaHumanForGame(mh: MetaHuman, options: GameExportO
   let morphs: string[] = [];
   let grooms: GroomExport[] = [];
   if (wantCharacter) {
-    const characterMesh = mergedMesh(rig, [{ mesh: body, index: bodyIndex }, ...others.map((mesh) => ({ mesh, index: fullIndex(mesh) }))], "body", extra);
+    const scalpHair = new Set<THREE.Object3D>(
+      separate ? [] : groomPieces(mh).filter((g) => g.kind === "hair" && g.groom.includes("_")).flatMap((g) => g.meshes),
+    );
+    const characterMesh = mergedMesh(
+      rig,
+      [{ mesh: body, index: bodyIndex }, ...others.map((mesh) => ({ mesh, index: fullIndex(mesh), longHair: scalpHair.has(mesh) }))],
+      "body",
+      extra,
+    );
     morphs = Object.keys(characterMesh.morphTargetDictionary ?? {});
     const swapped: THREE.Material[] = [];
     if (options.bakeSkin !== false) {

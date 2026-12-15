@@ -2953,4 +2953,5 @@ function bindSkeleton(mesh: THREE.SkinnedMesh, skeleton: THREE.Skeleton): void {
 export * from "./metahuman";
 export * from "./metahumanExpressions";
 export * from "./metahumanExport";
+export * from "./metahumanHair";
 export * from "./metahumanRace";

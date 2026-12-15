@@ -92,7 +92,8 @@ for (const base of bases) {
       const styles = [...(woman ? style.hairStylesFemale : style.hairStylesMale)].sort((a, b) => b[1] - a[1]).map(([n]) => n);
       const partHair = styles.find((n) => n === "leaves" || n === "crest") ?? "none";
       const parts = { ...(look.parts ?? { seed: r(), scale: 1, horns: "none", hornSize: 0, hornColor: [0.78, 0.74, 0.64], tusks: 0, tail: "none", tailLength: 0, beard: "none" }), hair: partHair };
-      const leaf = [1, 3, 5].map((i) => parseInt(look.hair.slice(i, i + 2), 16) / 255);
+      const hairBase = window.__export.NEUTRAL_HAIR_BASE_HEX;
+      const leaf = [1, 3, 5].map((i) => parseInt(hairBase.slice(i, i + 2), 16) / 255);
       mh.setParts((b) => human.buildParts(b, parts).map((p) => (p.kind === "leaf" ? { ...p, color: leaf } : p)));
       old.object.visible = false;
       window.__mhRemove?.();
@@ -140,9 +141,9 @@ for (const base of bases) {
         }
       spec.body = { ...mh.body };
       const box = { min: { y: 0 }, max: { y: measure() } };
-      window.__base = { mh, look, options, hairColour: look.hair };
+      window.__base = { mh, look, options, hairColour: hairBase };
       window.__noBake = noBake;
-      return { look, options, population, face, spec: { ...spec, parts }, height: box.max.y - box.min.y, beardChance: style.beardChance[woman ? 1 : 0], style: { skin: style.skin, hair: style.hair, eyes: style.eyes } };
+      return { look, hairBase, options, population, face, spec: { ...spec, parts }, height: box.max.y - box.min.y, beardChance: style.beardChance[woman ? 1 : 0], style: { skin: style.skin, hair: style.hair, eyes: style.eyes } };
     },
     { root, people, kind, samples, maxHair, noBake: !!process.env.NOBAKE },
   );
@@ -212,7 +213,7 @@ for (const base of bases) {
   }
   console.log(`  ${done.size} garments (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
 
-  // 3. the grooms, one at a time, in the base's hair colour
+  // 3. the grooms, one at a time, in the neutral bright base colour (so look.json tint factors stay bounded)
   await page.evaluate(async () => {
     const { mh } = window.__base;
     await mh.wear(window.metahuman.runtime, []);
@@ -269,7 +270,7 @@ for (const base of bases) {
       beard: made.beardChance >= 0.5 ? beardFirst : "",
     },
     // the colours the textures have now (sRGB): a chosen colour tints relative to these
-    colours: { skin: hex(baked), hair: made.look.hair, eyes: made.look.eyes.colour },
+    colours: { skin: hex(baked), hair: made.hairBase, eyes: made.look.eyes.colour },
     // material names to tint: skin in character.glb, hair in each hair glb (its kind, or leaves / crest), the irises
     // in character.glb (only the disc of radius 0.2 around UV (0.5, 0.5) is iris; the rest is the white)
     materials: { skin: ["skin_body", "head"], hair: [...new Set(hair.map((h) => h.material))], iris: ["eyeL", "eyeR"] },
@@ -277,7 +278,7 @@ for (const base of bases) {
     // multiply the material's base colour by it)
     palettes: {
       skin: skinPalette.map((c) => ({ colour: hex(c), factor: ratio(c) })),
-      hair: made.style.hair.sort((a, b) => b[1] - a[1]).map(([c]) => ({ colour: hex(c), factor: ratio3(c, rgbOf(made.look.hair)) })),
+      hair: made.style.hair.sort((a, b) => b[1] - a[1]).map(([c]) => ({ colour: hex(c), factor: ratio3(c, rgbOf(made.hairBase)) })),
       iris: made.style.eyes.sort((a, b) => b[1] - a[1]).map(([c]) => ({ colour: hex(c), factor: ratio3(c, rgbOf(made.look.eyes.colour)) })),
     },
     pattern: made.look.skin.pattern,
