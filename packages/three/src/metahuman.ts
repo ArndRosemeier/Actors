@@ -22,6 +22,7 @@ import { type HandSkin, gloveCovers, handPart, pushOutside, wrapHands } from "./
 import { GLSL_NOISE, GLSL_PATTERN, SKIN_PATTERNS, type SkinPatternId } from "./racepatterns";
 import { type EarFrame, type MetaHumanRace, type RaceRegion, type RegionFrame, RaceMap, earFrame, earTip, raceShapes, regionEdit, regionFrames } from "./metahumanRace";
 import { type HoldOptions, Holds, type Side } from "./hold";
+import { type ExpressionBlendshapeSlice, type ExpressionSparseDelta, type FaceTopology, addExpressionBlendshape, buildFaceTopology, skinInfluenceSets, skinVerticesAllInfluences, unfoldExpressionField } from "./metahumanExpressions";
 import type { GripMark } from "@actors/core";
 
 export interface MetaHumanControl {
@@ -71,12 +72,17 @@ interface FaceSliderFile extends MetaHumanFaceSlider {
 }
 /**
  * A facial expression of the set (expressions.json): MetaHuman's face rig evaluated for it, as per-joint deltas in the
- * joint's local frame: translation (m) and rotation (degrees, X then Y then Z, after the joint's rest rotation).
+ * joint's local frame: translation (m) and rotation (degrees, X then Y then Z, after the joint's rest rotation), plus
+ * optional DNA corrective blendshape deltas (in optional expressions.bin or inline sparse tuples).
  */
 interface ExpressionFileEntry {
   name: string;
   label: string;
   joints: Record<string, [number, number, number, number, number, number]>;
+  /** Optional sparse quantized corrective blendshape slice in `expressions.bin` (same layout as `face.json`/`face.bin`). */
+  blendshape?: ExpressionBlendshapeSlice;
+  /** Optional inline sparse corrective deltas `[mhgeoIndex, dx, dy, dz]` in model-space metres. */
+  deltas?: ExpressionSparseDelta[];
 }
 interface ExpressionFile {
   expressions: ExpressionFileEntry[];
@@ -158,13 +164,14 @@ export class MetaHumanSet {
     readonly eyeLibrary: { id: string; swatch: string }[] = [],
     private readonly skinFile?: SkinFile,
     private readonly expressionFile?: ExpressionFile,
+    private readonly expressionData?: ArrayBuffer,
   ) {}
 
   /**
    * Facial expressions (expressions.json, optional: PrivateAssets tools/metahuman-expressions.py): MetaHuman's own face
    * rig evaluated for a few expressions (blink, mouthOpen, smile, laugh, sad, angry, surprise, fear, disgust, pain,
-   * shout) as face-joint deltas. Each character poses its own face with them and keeps the result as morph targets
-   * (`MetaHuman.setExpression`); the game export writes those.
+   * shout) as face-joint deltas (plus optional DNA corrective blendshapes in expressions.bin). Each character poses its
+   * own face with them and keeps the result as morph targets (`MetaHuman.setExpression`); the game export writes those.
    */
   get expressions(): { name: string; label: string }[] {
     return this.expressionFile?.expressions.map(({ name, label }) => ({ name, label })) ?? [];
@@ -173,6 +180,13 @@ export class MetaHumanSet {
   /** One expression's joint deltas (see ExpressionFileEntry); undefined if the set has no such expression. */
   expressionJoints(name: string): Record<string, [number, number, number, number, number, number]> | undefined {
     return this.expressionFile?.expressions.find((x) => x.name === name)?.joints;
+  }
+
+  /** Adds an expression's optional DNA corrective blendshape deltas (model-space metres by `_MHGEO`) into `field`. */
+  applyExpressionBlendshape(name: string, field: Float32Array): boolean {
+    const entry = this.expressionFile?.expressions.find((x) => x.name === name);
+    if (!entry) return false;
+    return addExpressionBlendshape(field, this.file.face.count, entry.blendshape, this.expressionData, entry.deltas);
   }
 
   /**
@@ -231,7 +245,7 @@ export class MetaHumanSet {
   static async load(baseUrl: string): Promise<MetaHumanSet> {
     const base = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
     const optional = <T>(p: Promise<Response>, read: (r: Response) => Promise<T>) => p.then((r) => (r.ok ? read(r) : undefined)).catch(() => undefined);
-    const [file, data, index, faceFile, faceData, hair, eyes, skinFile, exprFile] = await Promise.all([
+    const [file, data, index, faceFile, faceData, hair, eyes, skinFile, exprFile, exprData] = await Promise.all([
       fetch(base + "controls.json").then((r) => r.json() as Promise<ControlsFile>),
       fetch(base + "controls.bin").then((r) => r.arrayBuffer()),
       fetch(base + "index.json").then((r) => (r.ok ? (r.json() as Promise<{ characters: string[] }>) : { characters: [] })),
@@ -241,9 +255,10 @@ export class MetaHumanSet {
       optional(fetch(base + "eyes/index.json"), (r) => r.json() as Promise<{ eyes: { id: string; swatch: string }[] }>),
       optional(fetch(base + "skins/index.json"), (r) => r.json() as Promise<SkinFile>),
       optional(fetch(base + "expressions.json"), (r) => r.json() as Promise<ExpressionFile>),
+      optional(fetch(base + "expressions.bin"), (r) => r.arrayBuffer()),
     ]);
     const face = faceFile && faceData ? faceFile : undefined;
-    return new MetaHumanSet(base, file.controls, index.characters, file, data, face, face && faceData, hair?.grooms ?? [], eyes?.eyes ?? [], skinFile, exprFile);
+    return new MetaHumanSet(base, file.controls, index.characters, file, data, face, face && faceData, hair?.grooms ?? [], eyes?.eyes ?? [], skinFile, exprFile, exprFile && exprData);
   }
 
   private makehumanMap?: Promise<MakeHumanMap>;
@@ -1131,8 +1146,10 @@ export class MetaHuman {
 
   /**
    * Each expression on this character's own face: the face joints posed by the expression's deltas (bind pose otherwise),
-   * the face parts skinned on the CPU, minus the bind pose. Per expression a dense field over the neutral face
-   * (model-space metres, by `_MHGEO`), so lids close on this face's own eyes and brows and beards can follow.
+   * the face parts skinned on the CPU across all glTF skin sets (`JOINTS_0..N`/`WEIGHTS_0..N`, e.g. 12IPV), minus the
+   * bind pose, plus any optional DNA corrective blendshapes (`expressions.bin`). Any residual self-folding creases on
+   * the head skin are locally unfolded before the dense model-space field (by `_MHGEO`) is returned, so lids close on
+   * this face's own eyes and brows and beards follow cleanly.
    */
   private poseExpressions(names: string[]): Float32Array[] {
     const faces = this.deformables.filter((d) => d.part === "face" && (d.mesh as THREE.SkinnedMesh).isSkinnedMesh);
@@ -1147,17 +1164,24 @@ export class MetaHuman {
       }
       this.object.updateMatrixWorld(true);
     };
-    const skinned = (def: Deformable, out: Float32Array): void => {
-      const m = def.mesh as THREE.SkinnedMesh, v = new THREE.Vector3();
+    const skinSets = faces.map((def) => skinInfluenceSets(def.mesh.geometry));
+    const toModels = faces.map((def) => new THREE.Matrix3().setFromMatrix4(def.toModel));
+    // Prebuild welded topology once for the head skin mesh so the anti-fold guard is cheap across all expressions.
+    const headTopos: (FaceTopology | undefined)[] = faces.map((def) => {
+      const mat = def.mesh.material as THREE.Material;
+      const idx = this.headIndex.get(def.mesh)?.array ?? def.mesh.geometry.index?.array;
+      if (mat.name !== "head" || !idx) return undefined;
+      const pos = def.mesh.geometry.getAttribute("position").array as Float32Array;
+      return buildFaceTopology(pos, idx, def.weld);
+    });
+    const skinned = (k: number, out: Float32Array): void => {
+      const def = faces[k];
+      const m = def.mesh as THREE.SkinnedMesh;
       const pos = m.geometry.getAttribute("position").array as Float32Array; // the shaped rest
-      for (let i = 0; i < def.geo.length; i++) {
-        v.fromArray(pos, i * 3);
-        m.applyBoneTransform(i, v);
-        v.toArray(out, i * 3);
-      }
+      skinVerticesAllInfluences(m, pos, out, skinSets[k]);
     };
     bind();
-    const base = faces.map((def) => { const a = new Float32Array(def.rest.length); skinned(def, a); return a; });
+    const base = faces.map((def, k) => { const a = new Float32Array(def.rest.length); skinned(k, a); return a; });
     const e = new THREE.Euler(0, 0, 0, "ZYX"), q = new THREE.Quaternion(), d = new THREE.Vector3();
     const fields = names.map((name) => {
       bind();
@@ -1171,12 +1195,39 @@ export class MetaHuman {
       const f = new Float32Array(this.set.faceCount * 3);
       faces.forEach((def, k) => {
         const now = new Float32Array(def.rest.length);
-        skinned(def, now);
-        const toModel = new THREE.Matrix3().setFromMatrix4(def.toModel);
+        skinned(k, now);
+        const toModel = toModels[k];
         for (let i = 0; i < def.geo.length; i++) {
           d.set(now[i * 3] - base[k][i * 3], now[i * 3 + 1] - base[k][i * 3 + 1], now[i * 3 + 2] - base[k][i * 3 + 2]);
           if (d.lengthSq() < 1e-12) continue;
           d.applyMatrix3(toModel).toArray(f, def.geo[i] * 3);
+        }
+      });
+      this.set.applyExpressionBlendshape(name, f);
+      faces.forEach((def, k) => {
+        const topo = headTopos[k];
+        if (!topo) return;
+        const pos = def.mesh.geometry.getAttribute("position").array as Float32Array;
+        const idx = (this.headIndex.get(def.mesh) ?? def.mesh.geometry.index)!.array;
+        const local = new Float32Array(def.geo.length * 3);
+        for (let i = 0; i < def.geo.length; i++) {
+          const j = def.geo[i] * 3;
+          if (f[j] === 0 && f[j + 1] === 0 && f[j + 2] === 0) continue;
+          d.set(f[j], f[j + 1], f[j + 2]).applyMatrix3(def.toLocal);
+          local[i * 3] = d.x; local[i * 3 + 1] = d.y; local[i * 3 + 2] = d.z;
+        }
+        const res = unfoldExpressionField(pos, idx, local, undefined, topo);
+        if (res.touched > 0) {
+          const toModel = toModels[k];
+          for (let i = 0; i < def.geo.length; i++) {
+            d.set(local[i * 3], local[i * 3 + 1], local[i * 3 + 2]);
+            if (d.lengthSq() < 1e-12) {
+              const j = def.geo[i] * 3;
+              f[j] = 0; f[j + 1] = 0; f[j + 2] = 0;
+              continue;
+            }
+            d.applyMatrix3(toModel).toArray(f, def.geo[i] * 3);
+          }
         }
       });
       return f;
@@ -1951,16 +2002,16 @@ export class MetaHuman {
       }
     }
     const p = [0, 0, 0];
-    const joints = [0, 0, 0, 0];
     for (const def of this.deformables) {
       const g = def.mesh.geometry;
       const arr = (g.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
-      const si = g.getAttribute("skinIndex") as THREE.BufferAttribute;
-      const sw = g.getAttribute("skinWeight") as THREE.BufferAttribute;
+      const sets = skinInfluenceSets(g);
       const toJoint = this.raceJointsOf((def.mesh as THREE.SkinnedMesh).skeleton, map);
       const inv = def.toModel.clone().invert();
       const pm = model(def);
-      const weights = [0, 0, 0, 0];
+      const nInf = sets.length * 4;
+      const joints = new Int32Array(nInf);
+      const weights = new Float32Array(nInf);
       for (let i = 0; i < def.geo.length; i++) {
         p[0] = pm[i * 3]; p[1] = pm[i * 3 + 1]; p[2] = pm[i * 3 + 2];
         if (def.part === "face") for (const r of regions) regionEdit(p, r.mask[def.geo[i]], r.frames, r.edit);
@@ -1973,9 +2024,14 @@ export class MetaHuman {
             earTip(p, m, f, race!.ear!.amount, side === 0 ? d : [-d[0], d[1], d[2]]);
           }
         }
-        for (let k = 0; k < 4; k++) {
-          joints[k] = Math.max(0, toJoint[si.getComponent(i, k)]);
-          weights[k] = toJoint[si.getComponent(i, k)] < 0 ? 0 : sw.getComponent(i, k);
+        for (let s = 0; s < sets.length; s++) {
+          const { index: si, weight: sw } = sets[s];
+          const base = s * 4;
+          for (let k = 0; k < 4; k++) {
+            const tj = toJoint[si.getComponent(i, k)];
+            joints[base + k] = tj < 0 ? 0 : tj;
+            weights[base + k] = tj < 0 ? 0 : sw.getComponent(i, k);
+          }
         }
         map.point(p[0], p[1], p[2], joints, weights, p);
         v.set(p[0], p[1], p[2]).applyMatrix4(inv).toArray(arr, i * 3);
