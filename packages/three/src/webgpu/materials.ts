@@ -68,7 +68,7 @@ import { eyeColor, skinPattern, ss, stubble } from "./patterns";
 import type { N } from "./types";
 import { srgb } from "../color";
 
-const white = (() => {
+export const white = (() => {
   const t = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
   t.needsUpdate = true;
   return t;
@@ -102,7 +102,7 @@ export function input(name: string, initial: unknown): N {
 }
 
 /** A texture of a shared graph, sampled at `at` (default uv) and mip `level` (default auto): the drawn material's texture `name`, else `fallback`. */
-function inputTexture(name: string, fallback: THREE.Texture, at?: N, level?: N | number): N {
+export function inputTexture(name: string, fallback: THREE.Texture, at?: N, level?: N | number): N {
   const node = texture(fallback, at, level as N | undefined).onObjectUpdate((frame: { material?: THREE.Material | null }) => read(frame, name) ?? fallback);
   // three merges texture uniforms by their texture's uuid at build time, which would fold
   // inputs that start on the same fallback (the skin's four layers) into one slot.

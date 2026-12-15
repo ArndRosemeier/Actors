@@ -26,6 +26,36 @@ import { type ExpressionBlendshapeSlice, type ExpressionSparseDelta, type FaceTo
 import { DEFAULT_HEAD_HEIGHT, scalpCoverFromCount, scalpCoverageRadius } from "./metahumanHair";
 import type { GripMark } from "@actors/core";
 
+/**
+ * How a MetaHuman's own materials are made: the WebGL kit (the default, `onBeforeCompile` shaders) or the node kit
+ * for three's WebGPURenderer (`metaHumanNodeMaterials` in `@actors/three/webgpu`). Set it on the set before loading
+ * characters: `set.materials = metaHumanNodeMaterials`.
+ */
+export interface MetaHumanMaterialKit {
+  /** Skin of the head, the body or a skin-like part, from the loaded material `mat` (its maps and values). */
+  skin(mat: THREE.MeshStandardMaterial, pattern: SkinPatternUniforms): THREE.Material;
+  /** Hair cards from the groom's glTF material (coverage atlas in its map). */
+  hair(src: THREE.MeshStandardMaterial, hair: MetaHumanHair | undefined, alphaTest: number): THREE.Material;
+  /** The eye's material with the iris recolour, from the loaded eye material. */
+  iris(mat: THREE.MeshStandardMaterial, uniforms: IrisUniforms): THREE.Material;
+  /** An Actors garment (see createClothMaterial). */
+  cloth(...args: Parameters<typeof createClothMaterial>): THREE.Material;
+  /** Pushes a skirt-skinned garment out of the leg capsules. */
+  colliders<T extends THREE.Material>(material: T, c: ReturnType<typeof createColliderUniforms>): T;
+  /** A non-skin part (horns, tusks, leaf hair). */
+  part(part: PartMesh): THREE.Material;
+}
+
+/** The WebGL kit (MetaHumanMaterialKit). */
+export const metaHumanMaterials: MetaHumanMaterialKit = {
+  skin: (mat, pattern) => (skinShader(mat, pattern), mat),
+  hair: (src, hair, alphaTest) => hairMaterial(src, hair, alphaTest),
+  iris: (mat, uniforms) => (irisTint(mat, uniforms), mat),
+  cloth: createClothMaterial,
+  colliders: (material, c) => useColliders(material, c),
+  part: (part) => createPartMaterial(part, undefined as never),
+};
+
 export interface MetaHumanControl {
   name: string;
   min: number;
@@ -151,6 +181,9 @@ export interface MetaHumanLook {
 
 /** The shared part of a MetaHuman set: control deltas and the list of characters. Load once per page. */
 export class MetaHumanSet {
+  /** How characters of this set make their materials (MetaHumanMaterialKit); WebGL unless set. */
+  materials: MetaHumanMaterialKit = metaHumanMaterials;
+
   private constructor(
     readonly baseUrl: string,
     readonly controls: MetaHumanControl[],
@@ -1081,6 +1114,8 @@ export class MetaHuman {
       this.jointBase.set(b.name, this.jointRest.get(b.name)!.clone());
     }
     for (const m of all) this.deformables.push(...deformablesOf(m, faceMeshes.includes(m) ? "face" : "body", inv));
+    // read into each Deformable's geo; as a vertex buffer it would only take one of the 8 WebGPU allows a draw
+    for (const m of all) m.geometry.deleteAttribute("_mhgeo");
     this.materials(all);
     if (!this.set.lateral) {
       const lat = new Float32Array(this.set.faceCount);
@@ -1391,7 +1426,7 @@ export class MetaHuman {
       const model = inv.clone().multiply(mesh.matrixWorld);
       const source = mesh.material as THREE.MeshStandardMaterial;
       const kind = source.name.split(":")[0] as MetaHumanHairKind;
-      mesh.material = hairMaterial(source, this.hair[kind], kind === "hair" ? 0.3 : 0.12);
+      mesh.material = this.set.materials.hair(source, this.hair[kind], kind === "hair" ? 0.3 : 0.12);
       mesh.castShadow = true;
       added.push({
         kind,
@@ -1496,7 +1531,7 @@ export class MetaHuman {
       for (const c of this.cards) {
         if (c.kind !== kind) continue;
         (c.mesh.material as THREE.Material).dispose();
-        c.mesh.material = hairMaterial(c.source, this.hair[kind], kind === "hair" ? 0.3 : 0.12);
+        c.mesh.material = this.set.materials.hair(c.source, this.hair[kind], kind === "hair" ? 0.3 : 0.12);
       }
       this.updateScalp();
       return;
@@ -1530,13 +1565,14 @@ export class MetaHuman {
   }
 
   private materials(meshes: THREE.SkinnedMesh[]): void {
+    const kit = this.set.materials;
     for (const m of meshes) {
-      const mats = Array.isArray(m.material) ? m.material : [m.material];
-      for (const mat of mats as THREE.MeshStandardMaterial[]) {
+      const mats = (Array.isArray(m.material) ? m.material : [m.material]) as THREE.MeshStandardMaterial[];
+      const made = mats.map((mat) => {
         if (/skin|head/.test(mat.name)) {
           mat.envMapIntensity = 0.6;
           mat.roughness = 1;
-          skinShader(mat, m.geometry, this.patternUniforms);
+          skinGeometry(mat.name === "head", m.geometry);
           // Vertex tangents (the glTFs carry none): without them three derives a tangent frame per pixel, which
           // breaks at UV seams, and MetaHuman's normal maps then show a lit step there (forearm, ankle).
           const g = m.geometry;
@@ -1544,16 +1580,20 @@ export class MetaHuman {
             g.computeTangents();
             mat.normalMapType = THREE.TangentSpaceNormalMap;
           }
+          return kit.skin(mat, this.patternUniforms);
         }
         if (mat.name === "lashes") {
           mat.alphaToCoverage = true;
           mat.side = THREE.DoubleSide;
         }
         if (mat.name === "eyeL" || mat.name === "eyeR") {
-          irisTint(mat, this.irisUniforms);
-          this.eyeMaterials.push(mat);
+          const eye = kit.iris(mat, this.irisUniforms) as THREE.MeshStandardMaterial;
+          this.eyeMaterials.push(eye);
+          return eye;
         }
-      }
+        return mat;
+      });
+      m.material = Array.isArray(m.material) ? made : made[0];
     }
   }
 
@@ -2213,11 +2253,11 @@ export class MetaHuman {
         // skin-like parts (a tail, a crest): the skin's colour at the neck and its pattern
         const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(neck.x, neck.y, neck.z), roughness: 0.6, side: part.kind === "fin" ? THREE.DoubleSide : THREE.FrontSide });
         mat.name = "skin_part";
-        skinShader(mat, g, this.patternUniforms);
+        skinGeometry(false, g);
         const pp = g.getAttribute("patternPos") as THREE.BufferAttribute;
         for (let i = 0; i < part.positions.length; i += 3) pp.setXYZ(i / 3, part.positions[i], part.positions[i + 1], -part.positions[i + 2]);
-        material = mat;
-      } else material = createPartMaterial(part, undefined as never);
+        material = this.set.materials.skin(mat, this.patternUniforms);
+      } else material = this.set.materials.part(part);
       const mesh = new THREE.SkinnedMesh(g, material);
       mesh.name = part.name;
       mesh.userData.partKind = part.kind;
@@ -2247,17 +2287,14 @@ export class MetaHuman {
       if (!pp) continue;
       const arr = (g.getAttribute("position") as THREE.BufferAttribute).array as Float32Array;
       const out = pp.array as Float32Array;
-      for (let i = 0; i < arr.length; i += 3) {
+      for (let i = 0, k = 0; i < arr.length; i += 3, k += 4) {
         v.fromArray(arr, i).applyMatrix4(def.toModel);
-        out[i] = v.x; out[i + 1] = v.y; out[i + 2] = -v.z;
+        out[k] = v.x; out[k + 1] = v.y; out[k + 2] = -v.z;
+      }
+      if (mouth && def.geo.length && def.part === "face" && (def.mesh.material as THREE.Material).name === "head") {
+        for (let i = 0; i < def.geo.length; i++) out[i * 4 + 3] = mouth[def.geo[i]] ?? 0;
       }
       pp.needsUpdate = true;
-      const mm = g.getAttribute("mouthMask") as THREE.BufferAttribute | undefined;
-      if (mm && mouth && def.geo.length) {
-        const m = mm.array as Float32Array;
-        for (let i = 0; i < def.geo.length; i++) m[i] = mouth[def.geo[i]] ?? 0;
-        mm.needsUpdate = true;
-      }
     }
   }
 
@@ -2919,10 +2956,11 @@ export class MetaHuman {
     const fabric = def.tags?.find((t) => t.startsWith("fabric:"))?.slice(7) ?? "smooth";
     const mean = def.textures?.color ? new THREE.Color().setRGB(...(def.material.color ?? [0.5, 0.5, 0.5]), THREE.SRGBColorSpace) : color;
     const meanLum = 0.2126 * mean.r + 0.7152 * mean.g + 0.0722 * mean.b;
-    const mat = createClothMaterial(color, def.material.roughness ?? 0.7, fabric, garmentLayer(def), tex("color", true), tex("normal", false), meanLum);
+    const kit = this.set.materials;
+    const mat = kit.cloth(color, def.material.roughness ?? 0.7, fabric, garmentLayer(def), tex("color", true), tex("normal", false), meanLum);
     // Skirt-skinned garments hang between the legs; leg capsules keep the legs from piercing them.
     const blended = def.source.kind === "proxy" && runtime.manifest.proxies.find((p) => p.name === (def.source as { proxy: string }).proxy)?.legBlend;
-    return blended ? useColliders(mat, this.colliders) : mat;
+    return blended ? kit.colliders(mat, this.colliders) : mat;
   }
 
   /** Leg capsules (thigh, calf) in model space; radius from the body's Thigh and Calf measurements. */
@@ -3363,20 +3401,24 @@ export const SKIN_MIN_ROUGHNESS = 0.45;
  * skin softens but one lobe shows as wet lips and tear streaks, so roughness is floored at 0.45. The head also takes
  * the scalp colour under hair cards (MetaHuman.updateScalp: attribute hairCover, uniform in userData.scalp).
  */
-function skinShader(mat: THREE.MeshStandardMaterial, g: THREE.BufferGeometry, pattern: SkinPatternUniforms): void {
+/** The vertex attributes the skin shaders read (both kits): pattern position, and on the head hair cover and mouth. */
+function skinGeometry(head: boolean, g: THREE.BufferGeometry): void {
+  if (head) {
+    if (!g.getAttribute("hairCover")) g.setAttribute("hairCover", new THREE.BufferAttribute(new Float32Array(g.getAttribute("position").count), 1));
+  }
+  // xyz the pattern's bind-pose position, w the mouth region (head only): one buffer, as WebGPU allows 8 per draw
+  if (!g.getAttribute("patternPos")) g.setAttribute("patternPos", new THREE.BufferAttribute(new Float32Array(g.getAttribute("position").count * 4), 4));
+}
+
+function skinShader(mat: THREE.MeshStandardMaterial, pattern: SkinPatternUniforms): void {
   const head = mat.name === "head";
   const scalp = { value: new THREE.Color() };
-  if (head) {
-    mat.userData.scalp = scalp;
-    if (!g.getAttribute("hairCover")) g.setAttribute("hairCover", new THREE.BufferAttribute(new Float32Array(g.getAttribute("position").count), 1));
-    if (!g.getAttribute("mouthMask")) g.setAttribute("mouthMask", new THREE.BufferAttribute(new Float32Array(g.getAttribute("position").count), 1));
-  }
-  if (!g.getAttribute("patternPos")) g.setAttribute("patternPos", new THREE.BufferAttribute(new Float32Array(g.getAttribute("position").count * 3), 3));
+  if (head) mat.userData.scalp = scalp;
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, pattern);
     sh.vertexShader = sh.vertexShader
-      .replace("#include <common>", "#include <common>\nattribute vec3 patternPos;\nvarying vec3 vBind;" + (head ? "\nattribute float hairCover;\nvarying float vHairCover;\nattribute float mouthMask;\nvarying float vMouth;" : ""))
-      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvBind = patternPos;" + (head ? "\nvHairCover = hairCover;\nvMouth = mouthMask;" : ""));
+      .replace("#include <common>", "#include <common>\nattribute vec4 patternPos;\nvarying vec3 vBind;" + (head ? "\nattribute float hairCover;\nvarying float vHairCover;\nvarying float vMouth;" : ""))
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvBind = patternPos.xyz;" + (head ? "\nvHairCover = hairCover;\nvMouth = patternPos.w;" : ""));
     // Fantasy skin pattern (racepatterns.ts) on the colour; lips (redder than the neck, in the mouth region) stay bare.
     const lips = head
       ? "vMouth * smoothstep( 1.1, 1.3, ( diffuseColor.r / max( diffuseColor.g, 1e-4 ) ) / max( uSkinRef.x / max( uSkinRef.y, 1e-4 ), 1e-4 ) )"
@@ -3418,7 +3460,7 @@ export interface MetaHumanPartsBody {
 }
 
 /** Uniforms of the skin pattern, shared by a character's head and body (racepatterns.ts GLSL_PATTERN). */
-interface SkinPatternUniforms {
+export interface SkinPatternUniforms {
   [name: string]: THREE.IUniform;
   /** x pattern id, y strength, z seed, w glow */
   uPattern: { value: THREE.Vector4 };
@@ -3655,7 +3697,7 @@ function hairMaterial(src: THREE.MeshStandardMaterial, hair: MetaHumanHair | und
   return mat;
 }
 
-interface IrisUniforms {
+export interface IrisUniforms {
   colour: { value: THREE.Color };
   amount: { value: number };
   glow: { value: number };

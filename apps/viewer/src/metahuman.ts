@@ -3,6 +3,7 @@
 // content from the PrivateAssets repo (metahuman/), never in this repo's git history. The Pages build unpacks them
 // into metahuman/ next to this page (apps/viewer/metahuman-data.txt); locally, open this page with
 // ?base=<url of a served PrivateAssets metahuman/ folder> (e.g. `npx http-server <PrivateAssets>/metahuman --cors -p 8090`).
+import * as THREE from "three";
 import { STAND_INS, arrow } from "./standins";
 import { ActorRuntime, ClipLibraryClips } from "@actors/core";
 import { CharacterStage, OUTFITS, outfitGarments } from "@actors/generator";
@@ -53,11 +54,17 @@ void (async () => {
 })();
 
 async function start(baseUrl: string): Promise<void> {
-  const stage = new CharacterStage(view);
+  // `?webgpu` draws with three's WebGPURenderer and the node kit (metaHumanNodeMaterials), `?webgpu-gl` with its WebGL 2 backend.
+  const gpu = params.has("webgpu") ? "webgpu" : params.has("webgpu-gl") ? "webgpu-gl" : "webgl";
+  const stage = await CharacterStage.create(view, { renderer: gpu });
+  if (params.has("offscreen") && gpu !== "webgl") offscreen(stage.renderer as unknown as WebGPURendererLike);
   // ?clips=<url of a clip library index> adds its clips (a private library, e.g. PrivateAssets' Mixamo clips) to the menu.
   const clipsUrl = params.get("clips");
   const [set, runtime, library] = await Promise.all([
-    MetaHumanSet.load(baseUrl),
+    MetaHumanSet.load(baseUrl).then(async (set) => {
+      if (gpu !== "webgl") set.materials = (await import("@actors/three/webgpu")).metaHumanNodeMaterials;
+      return set;
+    }),
     ActorRuntime.shared(PACK).catch(() => undefined),
     clipsUrl ? ClipLibraryClips.load(clipsUrl).catch((e) => (console.error(e), undefined)) : undefined,
   ]);
@@ -642,4 +649,60 @@ function randomSpec(set: MetaHumanSet, asym = false, people?: RaceSettings): Spe
   }
   const recolour = r() < 0.4 ? pick(["#4a77a8", "#6c8a4e", "#7b8b93", "#8a6d3b", "#3f6f86"]) : null;
   return { face, body, hair, eyes: { iris: pick(set.eyeLibrary)?.id, colour: recolour ?? null }, skin };
+}
+
+type WebGPURendererLike = { getDrawingBufferSize(v: THREE.Vector2): THREE.Vector2; setOutputRenderTarget(rt: THREE.RenderTarget): void; readRenderTargetPixelsAsync(rt: THREE.RenderTarget, x: number, y: number, w: number, h: number): Promise<ArrayBufferView> };
+
+/**
+ * Test aid (`&offscreen`, WebGPU only): the picture goes into a render target and `window.grabFrame()` returns it as a
+ * PNG data URL. Headless Chrome on a software GPU loses the WebGPU device on the first canvas present.
+ */
+function offscreen(renderer: WebGPURendererLike): void {
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  const rt = new THREE.RenderTarget(size.x, size.y);
+  (renderer as unknown as { _samples: number })._samples = 0; // a multisampled output never read back on the software GPU
+  renderer.setOutputRenderTarget(rt);
+  // A frame every 3 s: the software GPU takes seconds per frame, and frames queued faster than that are all drawn
+  // before a read-back gets its turn.
+  const r = renderer as unknown as { render: (...a: unknown[]) => unknown };
+  const draw = r.render.bind(renderer);
+  let last = -Infinity;
+  r.render = (...a: unknown[]) => {
+    if (performance.now() - last < 3000) return;
+    last = performance.now();
+    return draw(...a);
+  };
+  let lost = "";
+  (renderer as unknown as { backend: { device?: { lost: Promise<{ message: string }> } } }).backend.device?.lost.then((e) => (lost = e.message || "lost"));
+  (window as unknown as { gpuInfo: () => unknown }).gpuInfo = () => ({ ...(renderer as unknown as { info: { render: object } }).info.render, lost, backend: (renderer as unknown as { backend: { isWebGPUBackend?: boolean } }).backend.isWebGPUBackend });
+  (window as unknown as { grabFrame: () => Promise<string> }).grabFrame = async () => {
+    // stop drawing first: on the software GPU the read-back never got a turn while frames kept coming
+    (renderer as unknown as { setAnimationLoop(cb: null): void }).setAnimationLoop(null);
+    await new Promise((r) => setTimeout(r, 2000));
+    const w = rt.width, h = rt.height;
+    const raw = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, w, h);
+    const c = document.createElement("canvas");
+    (c.width = w), (c.height = h);
+    const ctx = c.getContext("2d")!;
+    const img = ctx.createImageData(w, h);
+    // Half floats (the renderer's output target) or bytes; WebGPU pads each row to 256 bytes.
+    const half = raw instanceof Uint16Array, f32 = raw instanceof Float32Array;
+    const n = (raw as unknown as ArrayLike<number>).length, stride = n >= w * h * 4 + 1 && h > 1 ? Math.round((n - w * 4) / (h - 1)) : w * 4; // the last row is not padded
+    const val = (i: number) => {
+      const x = (raw as unknown as ArrayLike<number>)[i];
+      return half ? THREE.DataUtils.fromHalfFloat(x) : f32 ? x : x / 255;
+    };
+    const lin = half || f32; // linear values: to sRGB for the picture
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++)
+        for (let k = 0; k < 3; k++) {
+          let v = Math.min(1, Math.max(0, val(y * stride + x * 4 + k)));
+          if (lin) v = v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+          img.data[(y * w + x) * 4 + k] = Math.round(v * 255);
+        }
+    for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
+    (window as unknown as { grabInfo: unknown }).grabInfo = { type: raw.constructor.name, n, w, h };
+    ctx.putImageData(img, 0, 0);
+    return c.toDataURL("image/png");
+  };
 }
