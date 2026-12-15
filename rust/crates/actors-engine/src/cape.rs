@@ -960,6 +960,7 @@ mod tests {
             double_sided: false,
             material: "body".into(),
             morphs: Vec::new(),
+            push: Vec::new(),
         };
         let model = AnimatedModel {
             skeleton: Skeleton {
@@ -973,6 +974,8 @@ mod tests {
             meshes: vec![mesh],
             clips: Vec::new(),
             morph_targets: Vec::new(),
+            colliders: Vec::new(),
+            cloth: None,
         };
 
         let rig = CapeRig::of(&model).expect("CapeRig::of should succeed on 5-spine skeleton");

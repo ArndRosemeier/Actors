@@ -327,6 +327,8 @@ impl CharacterBuilder {
             clips,
             bind_local,
             morph_targets: face.as_ref().map(|f| f.units.clone()).unwrap_or_default(),
+            colliders: Vec::new(),
+            cloth: None,
         };
         let cape = if caped { CapeRig::of(&model) } else { None };
         if let Some(rig) = &cape {
@@ -374,7 +376,7 @@ impl CharacterBuilder {
         for clip in &mut clips {
             clip.channels.resize_with(sk.len(), Default::default);
         }
-        let model = AnimatedModel { skeleton, meshes, clips, bind_local, morph_targets: Vec::new() };
+        let model = AnimatedModel { skeleton, meshes, clips, bind_local, morph_targets: Vec::new(), colliders: Vec::new(), cloth: None };
         Ok(CharacterModel {
             model,
             config: c,
@@ -1038,6 +1040,7 @@ fn skin_mesh(md: &MeshData, shape: &ActorShape, hidden: &HashSet<u32>, m: Materi
         albedo: m.albedo,
         maps,
         morphs: Vec::new(),
+        push: Vec::new(),
         material: md.name().to_owned(),
     })
 }
@@ -1222,6 +1225,7 @@ fn part_mesh(p: &PartMesh, m: Material, lift: f32) -> SkinMesh {
         albedo: m.albedo,
         maps,
         morphs: Vec::new(),
+        push: Vec::new(),
         material: p.name.clone(),
     }
 }
