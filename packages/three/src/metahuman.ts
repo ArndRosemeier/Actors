@@ -1013,6 +1013,8 @@ export class MetaHuman {
   private readonly restWorld = new THREE.Matrix4();
   private baseTopology?: { runtime: ActorRuntime; triangles: Uint32Array; neighbours: { start: Uint32Array; list: Uint32Array } };
   private jointBuffers = new Map<THREE.Skeleton, Float64Array>();
+  /** The garments' shared skeleton (the anchors) as dual quaternions, refilled each frame by the shells. */
+  private garmentDq?: Float64Array;
   body: Record<string, number>;
   /** Face slider values (MetaHumanSet.faceSliders; missing = the character's own). */
   face: Record<string, number>;
@@ -2370,8 +2372,6 @@ export class MetaHuman {
       w.mesh.removeFromParent();
       w.mesh.geometry.dispose();
       (w.mesh.material as THREE.Material).dispose();
-      this.skeletons.splice(this.skeletons.indexOf(w.mesh.skeleton), 1);
-      this.jointBuffers.delete(w.mesh.skeleton);
       this.worn.delete(name);
       // The shells name the garments they hold: bind again (a frame drawn while the new ones load must not pose them).
       this.shellBound = null;
@@ -2380,21 +2380,20 @@ export class MetaHuman {
     await runtime.loadMeshes(want.filter((n) => !runtime.isLoaded(n) && runtime.manifest.meshes.find((m) => m.name === n)?.blob));
     const datas = runtime.meshes.filter((m) => want.includes(m.def.name));
     const base = this.mappedBase(map);
+    if (!this.anchors) {
+      this.anchors = new THREE.Skeleton(map.joints.map((j) => this.bones.get(j) ?? this.bones.get("pelvis")!));
+      this.skeletons.push(this.anchors);
+    }
     for (const data of datas) {
       if (data.def.role !== "garment") continue;
       const mesh = this.garmentMesh(runtime, map, data, base);
       this.object.add(mesh);
-      this.skeletons.push(mesh.skeleton);
       this.worn.set(data.def.name, { data, mesh });
     }
     // Layers in the order asked for (garments kept from before keep their place in it, not the one they were put on in).
     const order = [...this.worn].sort((a, b) => names.indexOf(a[0]) - names.indexOf(b[0]));
     this.worn.clear();
     for (const [n, w] of order) this.worn.set(n, w);
-    if (!this.anchors) {
-      this.anchors = new THREE.Skeleton(map.joints.map((j) => this.bones.get(j) ?? this.bones.get("pelvis")!));
-      this.skeletons.push(this.anchors);
-    }
     this.restoreShells();
     this.measureLegs();
     this.cover();
@@ -2664,12 +2663,15 @@ export class MetaHuman {
     // The base body: model space at rest -> model space now (three's linear skinning, as the MetaHuman body).
     const body = affine(this.anchors, this.restWorld.elements, now);
     // Garments: dual-quaternion skinning (their cloth materials), in their own space (= model space).
+    // (They share one skeleton, the anchors: its dual quaternions once.)
     const own = new Map<string, VertexAffine>();
+    let dq: ReturnType<typeof boneDualQuats> | undefined;
     for (const s of this.shellBound) {
       const mesh = this.worn.get(s.name)!.mesh;
-      mesh.skeleton.update();
-      const dq = boneDualQuats(mesh.skeleton.boneMatrices!, mesh.skeleton.bones.length, this.jointBuffers.get(mesh.skeleton));
-      this.jointBuffers.set(mesh.skeleton, dq);
+      if (!dq) {
+        dq = boneDualQuats(mesh.skeleton.boneMatrices!, mesh.skeleton.bones.length, this.garmentDq);
+        this.garmentDq = dq;
+      }
       own.set(s.name, boundAffine(dqsAffine(dq), mesh.bindMatrix.elements, mesh.bindMatrixInverse.elements));
     }
     poseShells(this.shellBound, body, this.shellBody!, map.skinJoints, map.skinWeights, map.count, this.shellCache, (s) => own.get(s.name)!);
@@ -2914,16 +2916,15 @@ export class MetaHuman {
     // skin: the MetaHuman weights of the base vertices each vertex hangs from (with the pack's leg blending for skirts)
     const src = data.def.source;
     const skin = src.kind === "proxy" ? proxySkin(runtime.proxies.get(src.proxy)!, map.skinJoints, map.skinWeights, map.joints) : { joints: map.skinJoints, weights: map.skinWeights };
-    const used = new Map<number, number>(); // map joint -> skeleton slot
+    // Every garment is skinned on the same skeleton (the map's joints, `anchors`): a skeleton of its own, sized by the
+    // joints it uses, gave each garment its own shader (the bone array's length is part of it).
     const joints = new Uint16Array(data.map.length * 4), weights = new Float32Array(data.map.length * 4);
     for (let i = 0; i < data.map.length; i++) {
       const v = data.map[i];
       for (let k = 0; k < 4; k++) {
         const w = skin.weights[v * 4 + k];
         if (!(w > 0)) continue;
-        const j = skin.joints[v * 4 + k];
-        if (!used.has(j)) used.set(j, used.size);
-        joints[i * 4 + k] = used.get(j)!;
+        joints[i * 4 + k] = skin.joints[v * 4 + k];
         weights[i * 4 + k] = w;
       }
     }
@@ -2932,10 +2933,9 @@ export class MetaHuman {
     // Loose garments: how far each vertex is held to the body (set when the shells bind; 0 = swings, pushed by the legs).
     if (src.kind === "proxy" && runtime.manifest.proxies.find((p) => p.name === src.proxy)?.legBlend) g.setAttribute("clothHeld", new THREE.BufferAttribute(new Float32Array(data.map.length), 1));
     g.computeVertexNormals();
-    const bones = [...used.keys()].map((j) => this.bones.get(map.joints[j]) ?? this.bones.get("pelvis")!);
     const mesh = new THREE.SkinnedMesh(g, this.garmentMaterial(runtime, data));
     mesh.name = `garment:${data.def.name}`;
-    mesh.bind(new THREE.Skeleton(bones), new THREE.Matrix4());
+    mesh.bind(this.anchors!, new THREE.Matrix4());
     mesh.frustumCulled = false;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
