@@ -1,13 +1,10 @@
-# Rust port (rust/): formatting, lints and the tests that need no generated packs.
-# The golden test against the TypeScript runtime runs in the Pages workflow, which builds the packs.
+# Rust port (rust/): formatting, lints and the tests that need no generated packs. By hand only
+# ("Run workflow"): since 2026-12-17 `npm run check` runs the same before a merge whenever rust/
+# changed. The golden test against the TypeScript runtime runs in the Pages workflow, which builds
+# the packs.
 name: Rust
 
 on:
-  push:
-    branches: [main]
-    paths: ["rust/**", ".github/workflows/rust.yml"]
-  pull_request:
-    paths: ["rust/**", ".github/workflows/rust.yml"]
   workflow_dispatch:
 
 jobs:

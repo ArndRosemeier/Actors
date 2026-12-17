@@ -91,7 +91,7 @@ build real characters when `ACTORS_PACKS` points at the packs. Without a display
 
 The human and generator tables (races, modifiers, expressions, body types, outfits, themes) are
 exported from the TypeScript sources into `crates/*/data/*.json` by `npx tsx rust/golden/export-data.ts`; don't
-edit that file by hand, CI checks it is current.
+edit that file by hand, the Pages workflow checks it is current.
 
 Pack files come through the `PackSource` trait (`DirSource` for a folder, `MemSource` for
 embedded data); implement it to read from an archive or the network. Loading takes `&mut self`;
@@ -115,8 +115,8 @@ npx tsx rust/golden/dump-parts.ts apps/viewer/public/packs /tmp/golden       # h
 ACTORS_PACKS=apps/viewer/public/packs ACTORS_GOLDEN=/tmp/golden cargo test --manifest-path rust/Cargo.toml
 ```
 
-CI runs it in the Pages workflow (which builds the packs) and formatting, clippy and the unit
-tests in the Rust workflow. When the TypeScript runtime changes, the golden test shows where the
+The Pages workflow runs it (it builds the packs); formatting, clippy and the unit tests run
+before every merge that touches rust/ (`npm run check`). When the TypeScript runtime changes, the golden test shows where the
 port has to follow.
 
 ### Portrait and garment materials

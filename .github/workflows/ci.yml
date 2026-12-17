@@ -1,13 +1,11 @@
-# The check of every pull request and push: typecheck, unit tests, viewer build. About 1.5 minutes.
-# CI test budget: the tests finish within 2 minutes (CLAUDE.md). Slow checks (the clipping gate)
-# are in slow.yml and run only by hand; the golden test needs the packs and runs with the deploy
-# (pages.yml, main only).
+# By hand only ("Run workflow"): typecheck, unit tests, viewer build. Since 2026-12-17 (Arnd:
+# GitHub is congested at times, and we run the tests anyway) nothing runs here on push or pull
+# request: before every merge to main, run `npm run check` (scripts/check.mjs) where the work is
+# done. Slow checks (the clipping gate) are in slow.yml, by hand; the golden test needs the
+# packs and runs with the deploy (pages.yml, main only).
 name: ci
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 concurrency:
