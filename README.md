@@ -18,7 +18,7 @@ Other scripts: `npm test` (unit tests), `npm run typecheck`, `npm run build` (st
 
 ## Live demo
 
-Every push to `main` builds the pack and the generator and deploys them to GitHub Pages (`.github/workflows/pages.yml`): https://arndrosemeier.github.io/Actors/ (add `?compare` to see the source animations side by side). Pull requests run the same build and tests without deploying.
+Every push to `main` builds the pack and the generator and deploys them to GitHub Pages (`.github/workflows/pages.yml`): https://arndrosemeier.github.io/Actors/ (add `?compare` to see the source animations side by side). Before every merge, `npm run check` runs the typecheck, the tests and the build where the work is done (nothing runs on GitHub for a pull request).
 
 ## Use it in your app
 

@@ -36,11 +36,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
-      # CI test budget: the tests of every push finish within 2 minutes (CLAUDE.md); slow ones go to slow.yml.
-      - name: Tests (2 minute budget)
-        timeout-minutes: 2
-        run: npm test
+      # The typecheck and the fast tests ran before the merge (`npm run check`, CLAUDE.md), not here.
       # The generated packs only change with the importers, the packages they import and the
       # lockfile, so a run that touches none of them reuses the last packs (exact key only).
       # The lockfile counts without our own package versions, so a release bump reuses them too.
