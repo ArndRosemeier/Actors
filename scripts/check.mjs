@@ -26,8 +26,10 @@ function rustChanged() {
     // Offline: compare with what origin/main was last time.
   }
   const base = execSync("git merge-base origin/main HEAD").toString().trim();
-  const diff = spawnSync("git", ["diff", "--quiet", base, "--", "rust"]);
-  const untracked = execSync("git ls-files --others --exclude-standard -- rust").toString().trim();
+  // Notes (*.md) change nothing the Rust checks look at.
+  const paths = ["--", "rust", ":(exclude,glob)rust/**/*.md"];
+  const diff = spawnSync("git", ["diff", "--quiet", base, ...paths]);
+  const untracked = execSync(`git ls-files --others --exclude-standard ${paths.map((p) => `"${p}"`).join(" ")}`).toString().trim();
   return diff.status !== 0 || untracked !== "";
 }
 
