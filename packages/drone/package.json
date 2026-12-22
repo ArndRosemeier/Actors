@@ -7,5 +7,8 @@
   "types": "src/index.ts",
   "exports": {
     ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@actors/core": "0.56.2"
   }
 }

@@ -1,4 +1,4 @@
-import { type Quat, type Vec3, quatAxisAngle, quatConjugate, quatMul } from "@actors/core";
+import { type Quat, type Vec3, quatAxisAngle, quatMul, quatApply as rotate } from "@actors/core";
 
 export interface BvhJoint {
   name: string;
@@ -61,11 +61,6 @@ export function parseBvh(text: string): Bvh {
 }
 
 const AXES: Record<string, Vec3> = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] };
-
-export function rotate(q: Quat, v: Vec3): Vec3 {
-  const p = quatMul(quatMul(q, [v[0], v[1], v[2], 0]), quatConjugate(q));
-  return [p[0], p[1], p[2]];
-}
 
 /**
  * World rotations and positions of every joint for one frame; frame -1 is the

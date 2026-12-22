@@ -2,6 +2,7 @@
 // and each worn Actors garment as its own skinned glb on the same skeleton, with the body vertices it hides and how
 // to recolour it. A game draws the character, adds the garments it equips as skinned meshes bound to the
 // character's joints by name, and leaves out body triangles whose three vertices a worn garment hides.
+import { ease } from "@actors/core";
 import * as THREE from "three";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import type { Clip } from "@actors/core";
@@ -902,8 +903,8 @@ function rampTexture(): THREE.Texture {
       px[i] = px[i + 1] = px[i + 2] = 255;
       // MetaHuman mixes the scalp shade in up to 0.85 by the cover; a little less here, and none where only a few
       // cards lie on the skin (long hair over the forehead), so a lit forehead keeps clear of smudges
-      const u = Math.min(1, Math.max(0, (x / (w - 1) - 0.15) / 0.7));
-      px[i + 3] = Math.round(0.8 * u * u * (3 - 2 * u) * 255);
+      const u = ease(Math.min(1, Math.max(0, (x / (w - 1) - 0.15) / 0.7)));
+      px[i + 3] = Math.round(0.8 * u * 255);
     }
   const t = new THREE.DataTexture(px, w, 4, THREE.RGBAFormat, THREE.UnsignedByteType);
   t.colorSpace = THREE.SRGBColorSpace;

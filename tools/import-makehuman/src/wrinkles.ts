@@ -1,4 +1,4 @@
-import { smoothstep as smooth } from "@actors/core";
+import { smoothstep as smooth, ease } from "@actors/core";
 import { type Gray, blankGray, blurGray } from "./image";
 
 /** Face landmarks on the base mesh (meters, +Y up, +Z forward). */
@@ -15,7 +15,7 @@ const hash = (n: number) => {
 };
 /** Smooth 1D value noise, 0..1. */
 const noise = (x: number) => {
-  const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f);
+  const i = Math.floor(x), f = x - i, u = ease(f);
   return hash(i) * (1 - u) + hash(i + 1) * u;
 };
 /** A crease profile: 1 at the line, falling off to 0 within `width` (a narrow valley with soft shoulders). */

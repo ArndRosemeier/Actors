@@ -1,3 +1,4 @@
+import { rgbToHex } from "@actors/core";
 import { ADULT_MIN_AGE, BEARD_STYLES, type BeardStyle, type HumanParams, RACES, RACE_STYLES, raceScale, type RGB, type RaceId, type RaceStyle, type Weighted } from "@actors/human";
 import type { CharacterCatalog, CharacterConfig } from "./catalog";
 
@@ -44,10 +45,7 @@ export const BROW_STYLE_MESHES: Record<string, (string | null)[]> = {
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
-/** sRGB 0..1 -> "#rrggbb". */
-export function rgbToHex(c: RGB): string {
-  return `#${c.map((v) => Math.round(clamp01(v) * 255).toString(16).padStart(2, "0")).join("")}`;
-}
+export { rgbToHex };
 
 function weighted<T>(list: Weighted<T>, r: () => number): T {
   const total = list.reduce((s, [, w]) => s + w, 0);

@@ -14,7 +14,7 @@
  */
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type MeshDef, type ProxyDef, add, sub, scaleVec3 as scale, dot, cross, length as len, lerp3 as lerp } from "@actors/core";
+import { type MeshDef, type ProxyDef, add, sub, scaleVec3 as scale, dot, cross, length as len, lerp3 as lerp, smoothstep, hexToRgb, srgbToLinear } from "@actors/core";
 import { PNG } from "pngjs";
 import { BlobWriter } from "./blob";
 import { IN, OUT, type Point, has, isArm, isLeg, neckline } from "./garments";
@@ -35,15 +35,11 @@ import {
 
 const min = Math.min, max = Math.max;
 const clamp01 = (t: number) => max(0, min(1, t));
-const smooth = (t: number) => { const s = clamp01(t); return s * s * (3 - 2 * s); };
+const smooth = (t: number) => smoothstep(0, 1, t);
 
 /** A colour picked by eye (sRGB hex) as the linear values plain garment materials store. */
 export function linear(hex: string): [number, number, number] {
-  const n = parseInt(hex.replace("#", ""), 16);
-  return [16, 8, 0].map((s) => {
-    const c = ((n >> s) & 255) / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  }) as [number, number, number];
+  return hexToRgb(hex).map(srgbToLinear) as [number, number, number];
 }
 
 const CLOTHING = "Golden age clothing";
@@ -431,6 +427,7 @@ function plume(shape: Shape, base: Vec3, dir: Vec3, bend: Vec3, length: number, 
 /** Small deterministic random numbers. */
 export function rng(seed: number) {
   let s = seed >>> 0 || 1;
+  // seam-ok: the golden age clothes were drawn with this stream; another one would change their patterns
   return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
 }
 

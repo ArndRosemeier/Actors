@@ -17,6 +17,7 @@
  * body (the anchors) moves by three's linear skinning and its Actors garments by dual quaternions.
  */
 
+import { smoothstep } from "@actors/core";
 import { TriangleGrid, surfaceNormals } from "./coverage";
 
 /** Space between the skin and the first garment, and between garment layers, in metres. */
@@ -815,8 +816,7 @@ export function legHold(
   for (let i = 0; i < hold.length; i++) {
     let l = 0;
     for (let k = 0; k < 3; k++) l = Math.max(l, share[refs[map[i] * 3 + k]]);
-    const t = Math.min(1, Math.max(0, (l - from) / (to - from)));
-    hold[i] = 1 - t * t * (3 - 2 * t);
+    hold[i] = 1 - smoothstep(from, to, l);
   }
   return hold;
 }

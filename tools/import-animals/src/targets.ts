@@ -5,7 +5,7 @@
  * morph target. Skeleton joints are vertices too (see import.ts), so ears and
  * tails that change carriage carry their bones along.
  */
-import { type Vec3, normalize, sub, dot, smoothstep } from "@actors/core";
+import { type Vec3, normalize, sub, dot, smoothstep, cross } from "@actors/core";
 import type { Rig } from "./rig";
 
 export interface MorphInput {
@@ -33,7 +33,7 @@ function rotateAbout(p: Vec3, origin: Vec3, axis: Vec3, angle: number): Vec3 {
   const k = normalize(axis);
   const v = sub(p, origin);
   const c = Math.cos(angle), s = Math.sin(angle);
-  const kxv: Vec3 = [k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0]];
+  const kxv: Vec3 = cross(k, v);
   const kv = dot(k, v);
   return [0, 1, 2].map((i) => origin[i] + v[i] * c + kxv[i] * s + k[i] * kv * (1 - c)) as Vec3;
 }

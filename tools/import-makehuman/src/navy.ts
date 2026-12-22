@@ -13,6 +13,7 @@
  * its colour: white lapels for a British officer, red cuffs for a French one, blue collar and cuffs for
  * a Royal Marine. In a crowd-level merged mesh every piece keeps its colour.
  */
+import { smoothstep } from "@actors/core";
 import { PNG } from "pngjs";
 import { IN, OUT, type Point, armPos, has, isArm, isLeg, legHole, legPos, legVolume, neckline } from "./garments";
 import type { Vec3 } from "./geometry";
@@ -39,7 +40,7 @@ import { type Landmarks, type MedievalContext, type MedievalOutput, type Medieva
 
 const min = Math.min, max = Math.max;
 const clamp01 = (t: number) => max(0, min(1, t));
-const smooth = (t: number) => { const s = clamp01(t); return s * s * (3 - 2 * s); };
+const smooth = (t: number) => smoothstep(0, 1, t);
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 
 export const NAVY_CLOTHING = "Age of sail clothing";

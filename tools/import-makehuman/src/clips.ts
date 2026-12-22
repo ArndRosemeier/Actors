@@ -11,7 +11,7 @@
  * so the rest direction is read from the bone frame itself; no child joint is
  * needed and zero-length bones cannot occur.
  */
-import { type ClipDef, type Quat, type Vec3, normalize, quatConjugate, quatMul } from "@actors/core";
+import { type ClipDef, type Quat, type Vec3, normalize, quatConjugate, quatMul, quatApply as rotate } from "@actors/core";
 import { type Gltf, type GltfAnimation, sampleChannel } from "./gltf";
 
 const QUATERNIUS = "https://opengameart.org/sites/default/files";
@@ -145,11 +145,6 @@ export function targetBone(source: string): string | undefined {
 }
 
 const FPS = 30;
-
-function rotate(q: Quat, v: Vec3): Vec3 {
-  const p = quatMul(quatMul(q, [v[0], v[1], v[2], 0]), quatConjugate(q));
-  return [p[0], p[1], p[2]];
-}
 
 /** World rotation and position of every node for the given local transforms. */
 export function worldPose(g: Gltf, local: { t: Vec3; r: Quat }[]) {

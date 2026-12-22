@@ -1,3 +1,4 @@
+import { cross } from "@actors/core";
 import { describe, expect, it } from "vitest";
 import { ARCHETYPES, type ArchetypeId, EFFECT_SLOTS, PALETTES, box, buildDrone, designDrone, generateDrone, lathe, roundedRect, superellipsoid, sweep } from "./index";
 import type { Geom } from "./geom";
@@ -13,7 +14,7 @@ function agreement(g: Geom): number {
   for (let k = 0; k < g.i.length; k += 3) {
     const [a, b, c] = [g.i[k], g.i[k + 1], g.i[k + 2]].map((v) => [g.p[3 * v], g.p[3 * v + 1], g.p[3 * v + 2]]);
     const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    const fn = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    const fn = cross(e1, e2);
     const n = [0, 1, 2].map((d) => g.n[3 * g.i[k] + d] + g.n[3 * g.i[k + 1] + d] + g.n[3 * g.i[k + 2] + d]);
     if (fn[0] * n[0] + fn[1] * n[1] + fn[2] * n[2] >= 0) ok++;
   }

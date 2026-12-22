@@ -5,7 +5,7 @@
 // ?base=<url of a served PrivateAssets metahuman/ folder> (e.g. `npx http-server <PrivateAssets>/metahuman --cors -p 8090`).
 import * as THREE from "three";
 import { STAND_INS, arrow } from "./standins";
-import { ActorRuntime, ClipLibraryClips } from "@actors/core";
+import { ActorRuntime, ClipLibraryClips, linearToSrgb } from "@actors/core";
 import { CharacterStage, OUTFITS, outfitGarments } from "@actors/generator";
 import { type PartsConfig, RACES, RACE_IDS, type RaceId, type RaceSettings, buildParts, metaHumanRace, randomMetaHumanRaceLook } from "@actors/human";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -697,7 +697,7 @@ function offscreen(renderer: WebGPURendererLike): void {
       for (let x = 0; x < w; x++)
         for (let k = 0; k < 3; k++) {
           let v = Math.min(1, Math.max(0, val(y * stride + x * 4 + k)));
-          if (lin) v = v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+          if (lin) v = linearToSrgb(v);
           img.data[(y * w + x) * 4 + k] = Math.round(v * 255);
         }
     for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;

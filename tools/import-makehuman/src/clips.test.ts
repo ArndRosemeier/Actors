@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { type Quat, type SkeletonDef, type Vec3, Retargeter, fitSkeleton, quatAxisAngle, quatConjugate, quatMul } from "@actors/core";
+import { type SkeletonDef, Retargeter, fitSkeleton, quatAxisAngle, quatMul, quatApply as rotate } from "@actors/core";
 import { importClip, targetBone } from "./clips";
 import type { Gltf } from "./gltf";
-
-const rotate = (q: Quat, v: Vec3): Vec3 => {
-  const p = quatMul(quatMul(q, [v[0], v[1], v[2], 0]), quatConjugate(q));
-  return [p[0], p[1], p[2]];
-};
 
 describe("Quaternius bone names", () => {
   it("maps Rigify DEF bones and Unreal names onto the game_engine rig", () => {

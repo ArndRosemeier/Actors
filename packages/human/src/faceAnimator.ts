@@ -1,3 +1,4 @@
+import { smoothstep } from "@actors/core";
 import type { UnitWeights } from "./expressions";
 
 /**
@@ -117,7 +118,7 @@ const IDLE: [string, number, number][] = [
   ["eye-left-slit", 0.06, 0.06], ["eye-right-slit", 0.06, 0.06],
 ];
 
-const smooth = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+const smooth = (x: number) => smoothstep(0, 1, x);
 
 /**
  * A living face, renderer-free: blinks, eye saccades and glances, idle micro-movement, lids that

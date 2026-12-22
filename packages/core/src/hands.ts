@@ -1,4 +1,4 @@
-import { mat3Apply, mat3Transpose, normalize, sub, type Vec3 } from "./math";
+import { mat3Apply, mat3Transpose, normalize, sub, type Vec3, cross, dot } from "./math";
 import type { FittedSkeleton } from "./skeleton";
 
 /** One finger joint's curl: the bone, its bend axis in the bone's own frame, and the angle of a full fist (radians). */
@@ -16,9 +16,6 @@ const FIST: Record<string, [number, number, number]> = {
   pinky: [85, 95, 60],
   thumb: [10, 35, 45],
 };
-
-const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 /**
  * How to close one hand (`side` "l" or "r") into a fist on a skeleton with game-engine finger bones

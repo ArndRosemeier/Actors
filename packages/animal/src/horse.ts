@@ -4,6 +4,7 @@
  * colours and types. The base body is a bay Thoroughbred-type gelding of about
  * 1.60 m at the withers; the other presets reshape and recolour it.
  */
+import { hexToRgb as hex } from "@actors/core";
 import { clampShape, hoofedShapeOptions } from "./shape";
 import type { ShapeOptions } from "@actors/core";
 import type { RGB } from "./breeds";
@@ -102,7 +103,6 @@ export const HORSE_SHAPE_RANGES: Record<keyof HorseShape, [number, number]> = {
   dish: [0, 1],
 };
 
-const hex = (h: string): RGB => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
 
 export const HORSE_DEFAULT_COAT: HorseCoat = {
   base: hex("#4a2a1b"),

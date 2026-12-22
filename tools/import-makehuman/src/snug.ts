@@ -1,3 +1,4 @@
+import { ease, cross } from "@actors/core";
 import { type Vec3, closestOnTriangle } from "./geometry";
 
 export interface SnugOptions {
@@ -65,8 +66,7 @@ export function snugMoves(
     if (!edge) return 1;
     let d = Infinity;
     for (const r of rimVerts) d = Math.min(d, Math.hypot(garment[i * 3] - garment[r * 3], garment[i * 3 + 1] - garment[r * 3 + 1], garment[i * 3 + 2] - garment[r * 3 + 2]));
-    const t = Math.min(1, d / edge);
-    return t * t * (3 - 2 * t);
+    return ease(Math.min(1, d / edge));
   };
   const shrink = (d: number) => {
     if (d <= clearance) return d;
@@ -94,7 +94,7 @@ export function snugMoves(
     if (best.tri < 0 || best.distance < 1e-6) continue;
     const [a, b, c] = skinTris[best.tri].map((v) => pt(skin, v));
     const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    const normal = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+    const normal = cross(u, w);
     const dir = [0, 1, 2].map((k) => (p[k] - best.point[k]) / best.distance);
     // Inside the skin (or on its far side): leave it, the skin under the garment is hidden anyway.
     if (dir[0] * normal[0] + dir[1] * normal[1] + dir[2] * normal[2] <= 0) continue;
