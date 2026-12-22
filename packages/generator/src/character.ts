@@ -95,7 +95,6 @@ export class Character {
   private ranges?: Map<string, number>;
   private cfg: CharacterConfig;
   private shape?: ActorShape;
-  private readonly clips = new Map<string, Promise<Clip>>();
   private readonly listeners = new Set<(config: CharacterConfig) => void>();
   private applied = { shape: "", face: "", parts: "", animation: undefined as string | null | undefined };
   /** Meshes the current shape was fitted for (see `ThreeActor.neededMeshes`). */
@@ -196,7 +195,6 @@ export class Character {
    */
   setHeightRange(range: HeightRange | undefined): Promise<void> {
     this.range = range && { ...range };
-    this.applied.shape = "";
     return this.sync();
   }
 
@@ -466,8 +464,7 @@ export class Character {
 
   /** Loads (once) a clip by name. */
   loadClip(name: string): Promise<Clip> {
-    if (!this.clips.has(name)) this.clips.set(name, this.human.runtime.loadClip(name));
-    return this.clips.get(name)!;
+    return this.human.runtime.loadClip(name);
   }
 
   /**
@@ -747,7 +744,7 @@ export class Character {
     const robotConfig = c.robot ? { head: r.head, ears: r.ears, plating: r.plating, thickness: r.thickness, core: r.core } : null;
     const k = c.skeletalLook;
     const skeletalConfig = c.skeletal && !c.robot ? { robust: k.robust, wear: k.wear, missing: k.missing, jaw: k.jaw, eyes: k.eyes, heart: k.heart, seed: c.seed } : null;
-    const shapeKey = JSON.stringify([c.body, c.details, c.shape, c.race, c.race2, c.raceMix, c.raceSize, c.youth, c.deform ?? null, robotConfig, skeletalConfig]);
+    const shapeKey = JSON.stringify([c.body, c.details, c.shape, c.race, c.race2, c.raceMix, c.raceSize, c.youth, c.deform ?? null, robotConfig, skeletalConfig, this.range ?? null]);
     // Only what is worn is fitted; wearing something the last shape left out needs a new one.
     const needed = this.actor.neededMeshes();
     const unfitted = !!this.shape && needed.some((n) => !this.fittedNames.has(n));
@@ -821,21 +818,21 @@ export class Character {
       this.actor.object.position.y = this.actor.groundOffset() + this.lift;
       this.applyLook();
     } else if (partsKey !== this.applied.parts && this.shape && c.skeletal) {
-      this.applied.parts = partsKey;
       const bones = h.skeletalParts ?? h.skeletal(this.shape, skeletalConfig ?? {});
       // Horns and tusks are bone too: a horned race keeps them.
       const rgb = new THREE.Color(c.hornColor ?? "#d9cfb4").convertLinearToSRGB();
       const extra = c.horns !== "none" || c.tusks > 0 ? await h.parts(this.shape, { seed: c.seed, horns: c.horns, hornSize: c.hornSize, hornColor: [rgb.r, rgb.g, rgb.b], tusks: c.tusks, tail: "none", tailLength: 0, beard: "none", hair: "none" }) : [];
       this.lift = bones.lift;
       this.actor.setParts([...bones.parts, ...extra]);
+      this.applied.parts = partsKey;
       this.actor.object.position.y = this.actor.groundOffset() + this.lift;
       this.applyLook();
     } else if (partsKey !== this.applied.parts && this.shape) {
-      this.applied.parts = partsKey;
       this.actor.object.position.y = this.actor.groundOffset();
       // Its own task: the shape and look above are already a frame's worth of work.
       await nextTask();
       this.actor.setParts(await h.parts(this.shape, this.partsConfig()));
+      this.applied.parts = partsKey;
       this.applyLook();
     }
     const rigged = c.faceRig && !c.robot && !c.skeletal;
@@ -893,10 +890,17 @@ export class Character {
     }
     await this.actor.setSkinTextures(this.renderer, c.skin === "photo" ? h.skinTextures() : null);
     if (c.animation !== this.applied.animation) {
-      this.applied.animation = c.animation;
       const fade = this.fade;
       this.fade = 0;
-      this.actor.play(c.animation ? await this.loadClip(c.animation) : null, { fade });
+      // Done only once it plays: a clip that failed to load is tried again with the next change.
+      this.applied.animation = c.animation;
+      const clip = c.animation
+        ? await this.loadClip(c.animation).catch((e: unknown) => {
+            if (this.applied.animation === c.animation) this.applied.animation = undefined;
+            throw e;
+          })
+        : null;
+      this.actor.play(clip, { fade });
     }
   }
 }

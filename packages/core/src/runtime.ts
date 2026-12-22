@@ -232,6 +232,8 @@ export class ActorRuntime {
           this.loadingMeshes.delete(name);
           return mesh;
         });
+        // A lost download must not stay the answer: the next call tries again.
+        job.catch(() => this.loadingMeshes.delete(name));
         this.loadingMeshes.set(name, job);
       }
       jobs.push(job);
@@ -351,6 +353,8 @@ export class ActorRuntime {
           this.pending.delete(name);
           return t;
         });
+        // A lost download must not stay the answer: the next call tries again.
+        job.catch(() => this.pending.delete(name));
         this.pending.set(name, job);
       }
       jobs.push(job);
