@@ -735,7 +735,8 @@ export class ThreeActor {
     const key = `${srgb ? "srgb" : "raw"}|${this.runtime.url}${file}`;
     let t = packTextures.get(key);
     if (!t) {
-      t = textureLoader.load(this.runtime.url + file);
+      const url = this.runtime.url + file;
+      t = textureLoader.load(url, undefined, undefined, () => console.error(`Failed to load the texture ${url}`));
       t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
       t.anisotropy = 4;
       packTextures.set(key, t);
@@ -888,7 +889,7 @@ export class ThreeActor {
     return this.level;
   }
 
-  private skinKey = "";
+  private skinKey: string | undefined = "";
 
   private screenPool: ScreenTexturePool | null = null;
   /** Shared scene screen phases, or null for independent per-material animation. */
@@ -918,7 +919,7 @@ export class ThreeActor {
       this.skin.uAlbedoMix.value = 0;
       return;
     }
-    const textures = await Promise.all(
+    const loading = Promise.all(
       layers.map((l) => {
         const url = this.runtime.url + l.file;
         let job = skinTextures.get(url);
@@ -933,6 +934,10 @@ export class ThreeActor {
         return job;
       }),
     );
+    const textures = await loading.catch((e: unknown) => {
+      if (this.skinKey === key) this.skinKey = undefined; // not shown: the next request tries again
+      throw e;
+    });
     if (key !== this.skinKey) return; // a newer request won
     this.kit.blendSkins(this, layers.map((l, i) => ({ texture: textures[i], weight: l.weight })), renderer);
     this.skin.uAlbedoMix.value = 1;

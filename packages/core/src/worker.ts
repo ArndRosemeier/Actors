@@ -13,6 +13,8 @@ import type { ShapeOptions } from "./deform";
 export interface MessagePortLike {
   postMessage(message: unknown, transfer?: unknown[]): void;
   addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
+  /** A browser Worker tells here when its script fails to load or stops on an error. */
+  addEventListener(type: "error", listener: (event: { message?: string }) => void): void;
 }
 
 type Request =
@@ -73,7 +75,7 @@ const remotes = new WeakMap<MessagePortLike, { remote: RemoteRuntime; url: strin
 /** Main-thread handle to a runtime living in a worker. */
 export class RemoteRuntime {
   private next = 1;
-  private readonly waiting = new Map<number, { resolve: (r: Response) => void }>();
+  private readonly waiting = new Map<number, { resolve: (r: Response) => void; reject: (e: Error) => void }>();
 
   private constructor(private readonly port: MessagePortLike) {
     port.addEventListener("message", ({ data }) => {
@@ -81,12 +83,18 @@ export class RemoteRuntime {
       this.waiting.get(res.id)?.resolve(res);
       this.waiting.delete(res.id);
     });
+    // A worker that broke answers nothing more: whoever waits for it hears so instead of waiting for good.
+    port.addEventListener("error", ({ message }) => {
+      const error = new Error(`The actor worker failed: ${message || "its script could not be loaded"}`);
+      for (const w of this.waiting.values()) w.reject(error);
+      this.waiting.clear();
+    });
   }
 
   private call(req: Omit<Request, "id"> & { type: Request["type"] }): Promise<Response> {
     const id = this.next++;
-    return new Promise<Response>((resolve) => {
-      this.waiting.set(id, { resolve });
+    return new Promise<Response>((resolve, reject) => {
+      this.waiting.set(id, { resolve, reject });
       this.port.postMessage({ ...req, id });
     }).then((res) => {
       if (!res.ok) throw new Error(res.error);

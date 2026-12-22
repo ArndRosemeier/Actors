@@ -159,13 +159,14 @@ export class CharacterEditor {
     el.className = "actors-editor";
     container.appendChild(el);
     const cat = character.catalog;
-    const set = (patch: Parameters<Character["set"]>[0]) => {
+    const follow = (job: Promise<unknown>) => {
       this.status.textContent = "…";
-      character.set(patch).then(
+      job.then(
         () => (this.status.textContent = `${character.lastUpdateMs.toFixed(0)} ms${character.human.usesWorker ? " · worker" : ""}`),
         (e: Error) => (this.status.textContent = `Error: ${e.message}`),
       );
     };
+    const set = (patch: Parameters<Character["set"]>[0]) => follow(character.set(patch));
     const tabbed = options.modeSwitch !== false;
     this.remember = tabbed;
 
@@ -219,8 +220,7 @@ export class CharacterEditor {
     const raceNames = cat.races.map((r): [string, string] => [r.id, r.label]);
     // Picking a race rolls a typical member of it (shape, skin, eyes, hair), keeping gender, outfit and animation.
     const raceSel = this.select(raceSec, "Race", raceNames, (c) => c.race, (v) => {
-      this.status.textContent = "…";
-      character.setRace(v as CharacterConfig["race"]).then(() => (this.status.textContent = `${character.lastUpdateMs.toFixed(0)} ms`));
+      follow(character.setRace(v as CharacterConfig["race"]));
     }, "race");
     const raceInfo = document.createElement("p");
     raceInfo.className = "ae-note";
@@ -425,7 +425,7 @@ export class CharacterEditor {
     const presetSel = this.select(outfit, "Outfit", [["", "Custom"], ...cat.outfits.map((o): [string, string] => [o.id, o.label])], (c) => {
       const match = cat.outfits.find((o) => sameSet(outfitGarments(o, c.body), c.outfit));
       return match?.id ?? "";
-    }, (v) => v && character.wear(v).catch(() => {}), "outfit");
+    }, (v) => v && follow(character.wear(v)), "outfit");
     presetSel.dataset.role = "outfit-preset";
     const outfitDescription = document.createElement("p");
     outfitDescription.className = "ae-note";
@@ -668,20 +668,20 @@ export class CharacterEditor {
       footer.appendChild(b);
     };
     const randomize = options.randomize;
-    button("Randomize", () => void (randomize ? Promise.resolve(randomize()).then((p) => character.set(p)) : character.randomize()), "randomize");
-    button("Reset", () => character.reset(), "reset");
+    button("Randomize", () => follow(randomize ? Promise.resolve(randomize()).then((p) => character.set(p)) : character.randomize()), "randomize");
+    button("Reset", () => follow(character.reset()), "reset");
     button("Save", () => download(new Blob([JSON.stringify(character.config, null, 2)], { type: "application/json" }), "character.json"), "save");
     button("Load", () => {
       const input = document.createElement("input");
       input.type = "file";
       input.accept = "application/json,.json";
-      input.onchange = async () => {
+      input.onchange = () => {
         const file = input.files?.[0];
-        if (file) set(JSON.parse(await file.text()));
+        if (file) follow(file.text().then((text) => character.set(JSON.parse(text))));
       };
       input.click();
     }, "load");
-    button("Export glTF", async () => download(new Blob([await character.exportGlb()], { type: "model/gltf-binary" }), "character.glb"), "export");
+    button("Export glTF", () => follow(character.exportGlb().then((glb) => download(new Blob([glb], { type: "model/gltf-binary" }), "character.glb"))), "export");
     for (const a of options.actions ?? []) button(a.label, a.onClick);
     el.appendChild(footer);
 

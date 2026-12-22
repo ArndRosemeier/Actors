@@ -242,7 +242,11 @@ export class MetaHumanSet {
   /** Decoded RGBA pixels of a set file, cached. */
   pixels(file: string): Promise<Pixels> {
     let p = this.images.get(file);
-    if (!p) this.images.set(file, (p = decodePixels(this.baseUrl + file)));
+    if (!p) {
+      this.images.set(file, (p = decodePixels(this.baseUrl + file)));
+      // A lost download must not stay the answer: the next call tries again.
+      p.catch(() => this.images.delete(file));
+    }
     return p;
   }
 
@@ -278,21 +282,20 @@ export class MetaHumanSet {
 
   static async load(baseUrl: string): Promise<MetaHumanSet> {
     const base = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
-    const optional = <T>(p: Promise<Response>, read: (r: Response) => Promise<T>) => p.then((r) => (r.ok ? read(r) : undefined)).catch(() => undefined);
     const [file, data, index, faceFile, faceData, hair, eyes, skinFile, exprFile, exprData] = await Promise.all([
-      fetch(base + "controls.json").then((r) => r.json() as Promise<ControlsFile>),
-      fetch(base + "controls.bin").then((r) => r.arrayBuffer()),
-      fetch(base + "index.json").then((r) => (r.ok ? (r.json() as Promise<{ characters: string[] }>) : { characters: [] })),
-      optional(fetch(base + "face.json"), (r) => r.json() as Promise<FaceFile>),
-      optional(fetch(base + "face.bin"), (r) => r.arrayBuffer()),
-      optional(fetch(base + "hair/index.json"), (r) => r.json() as Promise<{ grooms: { groom: string; kind: MetaHumanHairKind }[] }>),
-      optional(fetch(base + "eyes/index.json"), (r) => r.json() as Promise<{ eyes: { id: string; swatch: string }[] }>),
-      optional(fetch(base + "skins/index.json"), (r) => r.json() as Promise<SkinFile>),
-      optional(fetch(base + "expressions.json"), (r) => r.json() as Promise<ExpressionFile>),
-      optional(fetch(base + "expressions.bin"), (r) => r.arrayBuffer()),
+      setFile(base + "controls.json").then((r) => r.json() as Promise<ControlsFile>),
+      setFile(base + "controls.bin").then((r) => r.arrayBuffer()),
+      optionalFile(base + "index.json", (r) => r.json() as Promise<{ characters: string[] }>),
+      optionalFile(base + "face.json", (r) => r.json() as Promise<FaceFile>),
+      optionalFile(base + "face.bin", (r) => r.arrayBuffer()),
+      optionalFile(base + "hair/index.json", (r) => r.json() as Promise<{ grooms: { groom: string; kind: MetaHumanHairKind }[] }>),
+      optionalFile(base + "eyes/index.json", (r) => r.json() as Promise<{ eyes: { id: string; swatch: string }[] }>),
+      optionalFile(base + "skins/index.json", (r) => r.json() as Promise<SkinFile>),
+      optionalFile(base + "expressions.json", (r) => r.json() as Promise<ExpressionFile>),
+      optionalFile(base + "expressions.bin", (r) => r.arrayBuffer()),
     ]);
     const face = faceFile && faceData ? faceFile : undefined;
-    return new MetaHumanSet(base, file.controls, index.characters, file, data, face, face && faceData, hair?.grooms ?? [], eyes?.eyes ?? [], skinFile, exprFile, exprFile && exprData);
+    return new MetaHumanSet(base, file.controls, index?.characters ?? [], file, data, face, face && faceData, hair?.grooms ?? [], eyes?.eyes ?? [], skinFile, exprFile, exprFile && exprData);
   }
 
   private makehumanMap?: Promise<MakeHumanMap>;
@@ -305,7 +308,7 @@ export class MetaHumanSet {
           if (!r.ok) throw new Error("this MetaHuman set has no makehuman.json (tools/metahuman-makehuman.py)");
           return r.json() as Promise<{ count: number; bodyCount: number; joints: string[]; headBit: number; layout: Record<string, { offset: number }> }>;
         }),
-        fetch(this.baseUrl + "makehuman.bin").then((r) => r.arrayBuffer()),
+        setFile(this.baseUrl + "makehuman.bin").then((r) => r.arrayBuffer()),
       ]);
       const n = j.count, at = (k: string) => j.layout[k].offset;
       return {
@@ -320,6 +323,7 @@ export class MetaHumanSet {
         inverse: new Uint16Array(b, at("inverse"), j.bodyCount),
       };
     })();
+    this.makehumanMap.catch(() => (this.makehumanMap = undefined)); // the next call tries again
     return this.makehumanMap;
   }
 
@@ -350,7 +354,7 @@ export class MetaHumanSet {
   bodyRanges(): Promise<Record<string, { min: number; max: number }>> {
     this.bodyRangeCache ??= (async () => {
       const ids = this.characters.filter((c) => c !== "Neutral");
-      const looks = await Promise.all(ids.map((id) => fetch(`${this.baseUrl}${id}/look.json`).then((r) => (r.ok ? (r.json() as Promise<MetaHumanLook>) : undefined)).catch(() => undefined)));
+      const looks = await Promise.all(ids.map((id) => optionalFile(`${this.baseUrl}${id}/look.json`, (r) => r.json() as Promise<MetaHumanLook>)));
       const out: Record<string, { min: number; max: number }> = {};
       for (const c of this.controls) {
         const vals = looks.map((l) => l?.body?.[c.name]).filter((v): v is number => typeof v === "number");
@@ -363,6 +367,7 @@ export class MetaHumanSet {
       }
       return out;
     })();
+    this.bodyRangeCache.catch(() => (this.bodyRangeCache = undefined)); // the next call tries again
     return this.bodyRangeCache;
   }
 
@@ -614,11 +619,26 @@ export interface Pixels {
   height: number;
 }
 
+/** A file every set has: anything but the file is an error. */
+async function setFile(url: string): Promise<Response> {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: ${r.status}`);
+  return r;
+}
+
+/**
+ * A file a set may leave out: undefined when the server has none (404, or the page some dev servers send in its
+ * place). Any other failure is an error, or a lost connection would pass for a set without skins or hair.
+ */
+export async function optionalFile<T>(url: string, read: (r: Response) => Promise<T>): Promise<T | undefined> {
+  const r = await fetch(url);
+  if (r.status === 404 || (r.headers.get("content-type") ?? "").includes("text/html")) return undefined;
+  if (!r.ok) throw new Error(`${url}: ${r.status}`);
+  return read(r);
+}
+
 async function decodePixels(url: string): Promise<Pixels> {
-  const blob = await fetch(url).then((r) => {
-    if (!r.ok) throw new Error(`${url}: ${r.status}`);
-    return r.blob();
-  });
+  const blob = await setFile(url).then((r) => r.blob());
   const bmp = await createImageBitmap(blob, { colorSpaceConversion: "none", premultiplyAlpha: "none" });
   const canvas = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(bmp.width, bmp.height) : Object.assign(document.createElement("canvas"), { width: bmp.width, height: bmp.height });
   const ctx = canvas.getContext("2d") as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -1042,7 +1062,7 @@ export class MetaHuman {
   static async load(set: MetaHumanSet, id: string, options: MetaHumanLoadOptions = {}): Promise<MetaHuman> {
     const dir = `${set.baseUrl}${id}/`;
     const loader = new GLTFLoader();
-    const look = await fetch(dir + "look.json").then((r) => r.json() as Promise<MetaHumanLook>);
+    const look = await setFile(dir + "look.json").then((r) => r.json() as Promise<MetaHumanLook>);
     const wantHair = options.hair !== false && Object.keys(look.hair ?? {}).length > 0;
     const wantOutfit = options.outfit !== false && !!look.outfit?.length && !!look.cover;
     const [body, face, hair, outfit] = await Promise.all([
@@ -2941,7 +2961,8 @@ export class MetaHuman {
     const tex = (key: "color" | "normal", srgb: boolean) => {
       const file = def.textures?.[key];
       if (!file) return null;
-      const t = new THREE.TextureLoader().load(runtime.url + file);
+      const url = runtime.url + file;
+      const t = new THREE.TextureLoader().load(url, undefined, undefined, () => console.error(`Failed to load the texture ${url}`));
       t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
       t.anisotropy = 4;
       return t;

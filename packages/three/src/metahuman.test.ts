@@ -1,11 +1,25 @@
-import { describe, expect, it } from "vitest";
-import { controlWeights, faceDeltas, gridWeights, populationFace, randomSliders, SimpleBasis, skinPixels, toneRatio, type MetaHumanControl } from "./metahuman";
+import { describe, expect, it, vi } from "vitest";
+import { controlWeights, faceDeltas, gridWeights, optionalFile, populationFace, randomSliders, SimpleBasis, skinPixels, toneRatio, type MetaHumanControl } from "./metahuman";
 
 const controls: MetaHumanControl[] = [
   { name: "Height", min: 135, max: 220, neutral: 171.75 },
   { name: "Fat", min: -2, max: 2, neutral: 0 },
 ];
 const variants = ["Height", "Fat"].flatMap((control) => (["min", "max"] as const).map((end) => ({ control, end })));
+
+describe("the files of a set", () => {
+  it("knows a file a set leaves out from one that failed to come", async () => {
+    const answers = [new Response("", { status: 404 }), new Response("<html>", { headers: { "content-type": "text/html" } }), new Response("[1]"), new Response("", { status: 500 })];
+    vi.stubGlobal("fetch", async () => answers.shift() ?? Promise.reject(new Error("offline")));
+    const read = (r: Response) => r.json() as Promise<number[]>;
+    expect(await optionalFile("skins", read)).toBeUndefined();
+    expect(await optionalFile("skins", read)).toBeUndefined();
+    expect(await optionalFile("skins", read)).toEqual([1]);
+    await expect(optionalFile("skins", read)).rejects.toThrow("500");
+    await expect(optionalFile("skins", read)).rejects.toThrow("offline");
+    vi.unstubAllGlobals();
+  });
+});
 
 describe("MetaHuman body controls", () => {
   it("adds nothing while every control stays at the character's own value", () => {

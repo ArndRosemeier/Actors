@@ -133,7 +133,9 @@ describe("on-demand meshes", () => {
     };
     const files: Record<string, ArrayBuffer> = { "p/m.json": new TextEncoder().encode(JSON.stringify(manifest)).buffer as ArrayBuffer, "p/base.bin": base, "p/cape.bin": garment };
     const fetched: string[] = [];
+    let offline = false;
     const rt = await ActorRuntime.load("p/m.json", async (url) => {
+      if (offline) throw new Error("offline");
       fetched.push(url);
       return files[url];
     });
@@ -141,6 +143,10 @@ describe("on-demand meshes", () => {
     expect(rt.isLoaded("cape")).toBe(false);
     expect(fetched).not.toContain("p/cape.bin");
     expect((await rt.evaluate(new Map())).proxies.has("cape")).toBe(false);
+    // A lost download is not kept: the next call loads it.
+    offline = true;
+    await expect(rt.loadMeshes(["cape"])).rejects.toThrow("offline");
+    offline = false;
     const [cape] = await rt.loadMeshes(["cape", "body"]);
     expect(cape.def.name).toBe("cape");
     expect(await rt.loadMeshes(["cape"])).toEqual([]);
@@ -190,14 +196,25 @@ describe("worker", () => {
         posted.push(m);
         queueMicrotask(() => listeners.forEach((l) => l({ data: { id: m.id, ok: true } })));
       },
-      addEventListener(_: "message", l: (e: { data: unknown }) => void) {
-        listeners.push(l);
+      addEventListener(type: "message" | "error", l: (e: never) => void) {
+        if (type === "message") listeners.push(l as (typeof listeners)[number]);
       },
     };
     const [a, b] = await Promise.all([RemoteRuntime.connect(port, "https://x/m.json"), RemoteRuntime.connect(port, "https://x/m.json")]);
     expect(a).toBe(b);
     expect(posted.filter((m) => m.type === "load")).toHaveLength(1);
     expect(listeners).toHaveLength(1);
+  });
+
+  it("tells whoever waits when the worker breaks", async () => {
+    let broken = (_: { message?: string }) => {};
+    const port = {
+      postMessage: () => queueMicrotask(() => broken({ message: "boom" })),
+      addEventListener(type: "message" | "error", l: (e: never) => void) {
+        if (type === "error") broken = l as typeof broken;
+      },
+    };
+    await expect(RemoteRuntime.connect(port, "https://x/m.json")).rejects.toThrow("boom");
   });
 });
 
