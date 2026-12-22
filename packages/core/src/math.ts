@@ -18,7 +18,7 @@ export function dot(a: Vec3, b: Vec3): number {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-export function cross(a: Vec3, b: Vec3): Vec3 {
+export function cross(a: ArrayLike<number>, b: ArrayLike<number>): Vec3 {
   return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 }
 
@@ -30,10 +30,14 @@ export function lerp3(a: Vec3, b: Vec3, t: number): Vec3 {
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 }
 
+/** The smooth S over `t` in 0..1 (what `smoothstep` runs between its edges). */
+export function ease(t: number): number {
+  return t * t * (3 - 2 * t);
+}
+
 /** Reversed edges give a falling ramp, used by coat and morph masks. */
 export function smoothstep(a: number, b: number, x: number): number {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
+  return ease(Math.min(1, Math.max(0, (x - a) / (b - a))));
 }
 
 export function sub(a: Vec3, b: Vec3): Vec3 {
@@ -135,6 +139,12 @@ export function quatMul(a: Quat, b: Quat): Quat {
 
 export function quatConjugate(q: Quat): Quat {
   return [-q[0], -q[1], -q[2], q[3]];
+}
+
+/** Turns a vector by a unit quaternion. */
+export function quatApply(q: Quat, v: Vec3): Vec3 {
+  const p = quatMul(quatMul(q, [v[0], v[1], v[2], 0]), quatConjugate(q));
+  return [p[0], p[1], p[2]];
 }
 
 export function quatAxisAngle(axis: Vec3, angle: number): Quat {

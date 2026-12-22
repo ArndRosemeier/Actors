@@ -6,6 +6,7 @@
  *
  * Adult-only, like the MakeHuman races: no youth here.
  */
+import { hexToRgb as hexRgb, rgbToHex as hex } from "@actors/core";
 import { BONE_GROUPS, type BoneGroup, type FaceFeatures, MAX_HEAD_SCALE, RACES, RACE_STYLES, type RGB, type RaceId, type RaceStyle, type Weighted, type PupilShape, type SkinPattern } from "./races";
 import { type RaceSettings, raceScale, sanitizeRace } from "./raceshape";
 import type { PartsConfig } from "./parts";
@@ -205,8 +206,6 @@ export interface MetaHumanRaceLook {
   parts: PartsConfig | null;
 }
 
-const hexRgb = (h: string): RGB => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255) as RGB;
-const hex = (c: RGB) => "#" + c.map((x) => Math.round(clamp(x, 0, 1) * 255).toString(16).padStart(2, "0")).join("");
 
 function pick<T>(w: Weighted<T>, random: () => number): T {
   const total = w.reduce((s, [, x]) => s + x, 0);

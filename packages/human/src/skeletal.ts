@@ -13,7 +13,7 @@
  *
  * Renderer-free and deterministic. Axes: +Y up, +Z forward, +X = actor's left.
  */
-import { type ActorShape, type MeshData, type PartMesh, type ShapeTask, add, sub, scaleVec3 as mul, dot, length as len, cross, lerp3, normalize as norm, mulberry32 } from "@actors/core";
+import { type ActorShape, type MeshData, type PartMesh, type ShapeTask, add, sub, scaleVec3 as mul, dot, length as len, cross, lerp3, normalize as norm, mulberry32, ease } from "@actors/core";
 import { Builder, type Weights } from "./parts";
 import { type RobotBody, robotBody } from "./robot";
 import { AXES, type Frame, Grid, type Prim, type V3, blob, box, capsule, disc, ellipsoid, frameFrom, noise3, smax } from "./sdfgrid";
@@ -641,7 +641,7 @@ function buildThorax(ctx: Ctx, vert: Vertebra[]): { notch: V3 } | null {
         const sx = Math.sin(ang), cx = Math.cos(ang);
         const back = cx > 0;
         const ex = Math.sign(sx) * Math.pow(Math.abs(sx), 0.8), ez = Math.sign(cx) * Math.pow(Math.abs(cx), back ? 0.7 : 1);
-        const y = yb - drop * (u * u * (3 - 2 * u));
+        const y = yb - drop * ease(u);
         keys.push([side * W * ex, y, cz - ez * D * (back ? 1.02 : 1)]);
       }
       const pts = spline(keys, 4);

@@ -1,0 +1,41 @@
+{
+  "src": ["packages", "tools", "apps/viewer/src"],
+  "seams": [
+    {
+      "what": "the smooth S (smoothstep)",
+      "instead": "ease or smoothstep from @actors/core",
+      "code": ["(3 - 2 * _)", "(3 - 2 * _._)"],
+      "home": ["packages/core/src/math.ts"]
+    },
+    {
+      "what": "a cross product",
+      "instead": "cross from @actors/core",
+      "code": ["[_[1] * _[2] - _[2] * _[1],"],
+      "home": ["packages/core/src/math.ts"]
+    },
+    {
+      "what": "turning a vector by a quaternion",
+      "instead": "quatApply from @actors/core",
+      "code": ["quatMul(quatMul(_, ["],
+      "home": ["packages/core/src/math.ts"]
+    },
+    {
+      "what": "the sRGB curve",
+      "instead": "srgbToLinear or linearToSrgb from @actors/core",
+      "code": ["12.92"],
+      "home": ["packages/core/src/colour.ts"]
+    },
+    {
+      "what": "reading or writing #rrggbb",
+      "instead": "hexToRgb or rgbToHex from @actors/core",
+      "code": ["toString(16)", "parseInt(_, 16)", "parseInt(_.slice(_, _), 16)"],
+      "home": ["packages/core/src/colour.ts"]
+    },
+    {
+      "what": "a seeded random number generator",
+      "instead": "mulberry32 from @actors/core",
+      "code": ["0x6d2b79f5", "1664525"],
+      "home": ["packages/core/src/random.ts"]
+    }
+  ]
+}

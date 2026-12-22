@@ -8,6 +8,8 @@
  * when facing the wearer), y up. Distances are negative inside.
  */
 
+import { smoothstep as smooth } from "@actors/core";
+
 export type EmblemShape = "none" | "circle" | "shield" | "diamond" | "star" | "hexagon" | "badge" | "cutout";
 export type EmblemSymbol = "none" | "star" | "bolt" | "atom" | "rocket" | "planet" | "comet" | "flame" | "eye" | "wings" | "crown";
 
@@ -201,10 +203,6 @@ export interface EmblemPaint {
   ink: [number, number, number];
 }
 
-const smooth = (a: number, b: number, x: number) => {
-  const t = clamp((x - a) / (b - a), 0, 1);
-  return t * t * (3 - 2 * t);
-};
 
 /**
  * The emblem texture: `size`² RGBA (sRGB bytes, row 0 at the top, so v = 1 - row / size is up).

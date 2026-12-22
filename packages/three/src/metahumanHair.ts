@@ -5,6 +5,8 @@
  */
 
 /** Maximum texture edge length (px) for exported MetaHuman hair/eyebrow/beard colour maps. */
+import { hexToRgb, smoothstep, srgbToLinear } from "@actors/core";
+
 export const HAIR_TEXTURE_MAX_SIZE = 512;
 
 /**
@@ -49,25 +51,6 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-function smoothstep01(t: number): number {
-  const x = clamp(t, 0, 1);
-  return x * x * (3 - 2 * x);
-}
-
-function srgbToLinear(c: number): number {
-  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-}
-
-function parseHexSrgb(hex: string): [number, number, number] {
-  const h = hex.startsWith("#") ? hex.slice(1) : hex;
-  if (h.length < 6) return [0.784, 0.769, 0.745];
-  return [
-    parseInt(h.slice(0, 2), 16) / 255,
-    parseInt(h.slice(2, 4), 16) / 255,
-    parseInt(h.slice(4, 6), 16) / 255,
-  ];
-}
-
 /**
  * Linear per-channel tint multiplier turning a groom exported in `baseHex` into `targetSrgb` (0..1 sRGB),
  * rounded to 3 decimal places to match `look.json` and Solvane's `Base::tint`.
@@ -76,7 +59,7 @@ export function hairTintFactor(
   targetSrgb: readonly [number, number, number],
   baseHex = NEUTRAL_HAIR_BASE_HEX,
 ): [number, number, number] {
-  const base = parseHexSrgb(baseHex);
+  const base = hexToRgb(baseHex);
   return [0, 1, 2].map((i) => {
     const denom = Math.max(srgbToLinear(base[i]), 1e-4);
     return Math.round((srgbToLinear(targetSrgb[i]) / denom) * 1000) / 1000;
@@ -474,7 +457,7 @@ export function longHairSkinWeights(
 
   const pos = u * (chain.length - 1);
   const seg = Math.min(chain.length - 2, Math.floor(pos));
-  const f = smoothstep01(pos - seg);
+  const f = smoothstep(0, 1, pos - seg);
   const wA = 1 - f;
   const wB = f;
 

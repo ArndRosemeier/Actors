@@ -1,5 +1,5 @@
 import type { FittedSkeleton } from "./skeleton";
-import { type Quat, type Vec3, mat3Apply, mat3Transpose, quatAxisAngle, quatMul } from "./math";
+import { type Quat, type Vec3, mat3Apply, mat3Transpose, quatAxisAngle, quatMul, ease } from "./math";
 
 /**
  * A simple, rig-agnostic animation description: each key rotates a bone
@@ -31,7 +31,7 @@ function sampleKeys(keys: AxisKey[], t: number): number {
     if (t <= keys[i].t) {
       const a = keys[i - 1], b = keys[i];
       const u = (t - a.t) / (b.t - a.t);
-      const s = u * u * (3 - 2 * u); // smoothstep easing between keys
+      const s = ease(u);
       return a.deg + (b.deg - a.deg) * s;
     }
   }

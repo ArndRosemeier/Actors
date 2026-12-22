@@ -7,7 +7,7 @@
  *
  * Renderer-free and deterministic. Units: meters.
  */
-import { dot, sub, cross, normalize as norm } from "@actors/core";
+import { dot, sub, cross, normalize as norm, ease } from "@actors/core";
 import { Builder, type Weights } from "./parts";
 
 export type V3 = [number, number, number];
@@ -156,7 +156,7 @@ function hash3(i: number, j: number, k: number, seed: number): number {
 export function noise3(x: number, y: number, z: number, seed = 0): number {
   const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
   const xf = x - xi, yf = y - yi, zf = z - zi;
-  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf), w = zf * zf * (3 - 2 * zf);
+  const u = ease(xf), v = ease(yf), w = ease(zf);
   const a0 = hash3(xi, yi, zi, seed), a1 = hash3(xi + 1, yi, zi, seed);
   const b0 = hash3(xi, yi + 1, zi, seed), b1 = hash3(xi + 1, yi + 1, zi, seed);
   const c0 = hash3(xi, yi, zi + 1, seed), c1 = hash3(xi + 1, yi, zi + 1, seed);

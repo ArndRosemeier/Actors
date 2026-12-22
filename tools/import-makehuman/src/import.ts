@@ -22,7 +22,7 @@ import {
   type TargetRef,
   encodeTarget,
   fitProxy,
-  smoothstep as smooth,
+  smoothstep as smooth, smoothstep, cross,
 } from "@actors/core";
 import { BlobWriter } from "./blob";
 import { fetchCached, fetchText, fetchZipEntry, fetchZipText } from "./fetch";
@@ -284,7 +284,7 @@ async function main() {
     for (let i = 1; i + 1 < f.v.length; i++) {
       const [a, b, c] = [f.v[0], f.v[i], f.v[i + 1]];
       const u = [0, 1, 2].map((k) => P[b * 3 + k] - P[a * 3 + k]), w = [0, 1, 2].map((k) => P[c * 3 + k] - P[a * 3 + k]);
-      const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+      const n = cross(u, w);
       for (const v of [a, b, c]) for (let k = 0; k < 3; k++) vertexNormals[v * 3 + k] += n[k];
     }
   const skinNeighbours = new Map<number, number[]>();
@@ -310,10 +310,10 @@ async function main() {
     const N: Vec3 = [n[0] / len, n[1] / len, n[2] / len];
     // Two tangents: across the normal and the vertical (or x, where the normal is vertical).
     const ref: Vec3 = Math.abs(N[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
-    let t1: Vec3 = [N[1] * ref[2] - N[2] * ref[1], N[2] * ref[0] - N[0] * ref[2], N[0] * ref[1] - N[1] * ref[0]];
+    let t1: Vec3 = cross(N, ref);
     const l1 = Math.hypot(...t1);
     t1 = [t1[0] / l1, t1[1] / l1, t1[2] / l1];
-    const t2: Vec3 = [N[1] * t1[2] - N[2] * t1[1], N[2] * t1[0] - N[0] * t1[2], N[0] * t1[1] - N[1] * t1[0]];
+    const t2: Vec3 = cross(N, t1);
     if (!rayHitsAny(p, N, packed, 0.3)) return "open";
     const dirs: Vec3[] = [];
     for (const deg of [50, 70]) {
@@ -516,8 +516,8 @@ async function main() {
     for (let i = 0; i < m.map.length; i++) {
       // Depth behind the front teeth in metres; dark from about 3 cm back.
       const depth = (front - cloObj.positions[m.map[i] * 3 + 2]) * SCALE;
-      const t = Math.min(1, Math.max(0, depth / 0.03));
-      shade.fill(brightest - (brightest - darkest) * t * t * (3 - 2 * t), i * 3, i * 3 + 3);
+      const t = smoothstep(0, 0.03, depth);
+      shade.fill(brightest - (brightest - darkest) * t, i * 3, i * 3 + 3);
     }
     meshes.push({
       name,
