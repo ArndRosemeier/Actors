@@ -1,16 +1,11 @@
 import type { ClipDef } from "./format";
-import { type Quat, type Vec3, normalize, quatConjugate, quatFromMat3, quatMul } from "./math";
+import { type Quat, type Vec3, normalize, quatFromMat3, quatMul, cross, quatApply as rotate } from "./math";
 import type { FittedSkeleton } from "./skeleton";
 import { type Pose, createPose } from "./pose";
 
 export interface Clip {
   def: ClipDef;
   data: Float32Array;
-}
-
-function rotate(q: Quat, v: Vec3): Vec3 {
-  const p = quatMul(quatMul(q, [v[0], v[1], v[2], 0]), quatConjugate(q));
-  return [p[0], p[1], p[2]];
 }
 
 /** Shortest-arc rotation taking unit vector a onto unit vector b. */
@@ -20,7 +15,7 @@ export function quatFromTo(a: Vec3, b: Vec3): Quat {
     const axis = Math.abs(a[0]) < 0.9 ? normalize([0, -a[2], a[1]]) : normalize([a[2], 0, -a[0]]);
     return [axis[0], axis[1], axis[2], 0];
   }
-  const c: Vec3 = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const c: Vec3 = cross(a, b);
   const q: Quat = [c[0], c[1], c[2], 1 + d];
   const l = Math.hypot(...q);
   return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];

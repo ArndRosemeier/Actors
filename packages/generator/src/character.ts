@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
-import { type ActorShape, type Clip, type Fetcher, type MessagePortLike, deform } from "@actors/core";
+import { type ActorShape, type Clip, type Fetcher, type MessagePortLike, deform, ease } from "@actors/core";
 import { ADULT_MIN_AGE, BEARD_REGION, BEARD_STYLES, beardPaint, BLINK, eyeCentres, HORN_STYLES, TAIL_STYLES, EXPRESSIONS, type FaceFrame, FaceAnimator, Human, type VisemeKey, wrinkleWeights, shapeModifiers, type HumanParams, MAX_AGE, type PartsConfig, type RaceId, raceScale, sanitizeRace, type CostumeParts, costumeHidesHair, emblemTexture } from "@actors/human";
 import { type ActorMaterialKit, type ScreenTexturePool, IRIS_PRESETS, PUPILS, SKIN_PATTERNS, ThreeActor, bakeLookForExport, cutHemsForExport } from "@actors/three";
 import { type ThemeFilter, filterCatalog } from "./themes";
@@ -330,7 +330,7 @@ export class Character {
       return;
     }
     f.t = Math.min(1, f.t + (this.expressionFade > 0 ? dt / this.expressionFade : 1));
-    const e = f.t * f.t * (3 - 2 * f.t); // smoothstep
+    const e = ease(f.t);
     const k = this.cfg.expressionIntensity;
     // The living face brings its own lids (blink and gaze follow), so the plain blink is left out then.
     const bk = frame ? 0 : b;
@@ -862,7 +862,7 @@ export class Character {
       const target = this.unitArray(EXPRESSIONS[c.expression] ?? {}, this.face.index);
       if (target.some((w, i) => w !== this.face!.to[i])) {
         // Start the next blend from where the face is now.
-        const f = this.face, e = f.t * f.t * (3 - 2 * f.t);
+        const f = this.face, e = ease(f.t);
         for (let i = 0; i < f.from.length; i++) f.from[i] += (f.to[i] - f.from[i]) * e;
         f.to = target;
         f.t = 0;

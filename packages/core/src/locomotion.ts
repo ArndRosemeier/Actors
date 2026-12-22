@@ -1,3 +1,4 @@
+import { ease as smooth } from "./math";
 import { type Pose, PoseMixer, createPose, poseWorld } from "./pose";
 import { type Clip, type RetargetOptions, Retargeter } from "./retarget";
 import type { FittedSkeleton } from "./skeleton";
@@ -82,8 +83,6 @@ export interface GaitClip {
   from?: number;
   to?: number;
 }
-
-const smooth = (t: number) => t * t * (3 - 2 * t);
 
 /**
  * Speed-driven locomotion: walk → jog → sprint (or any set of looping gaits) blended by ground

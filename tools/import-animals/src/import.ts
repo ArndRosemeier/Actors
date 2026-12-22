@@ -24,7 +24,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type ActorPackManifest, type BoneDef, type ClipDef, type LodDef, type MeshDef, type TargetRef, type Vec3, encodeTarget, normalize, quatAxisAngle } from "@actors/core";
+import { type ActorPackManifest, type BoneDef, type ClipDef, type LodDef, type MeshDef, type TargetRef, type Vec3, encodeTarget, normalize, quatAxisAngle, cross } from "@actors/core";
 import { BlobWriter } from "../../import-makehuman/src/blob";
 import { fetchCached } from "../../import-makehuman/src/fetch";
 import { parseGlb } from "../../import-makehuman/src/gltf";
@@ -70,7 +70,7 @@ function arg(name: string): string | undefined {
 function eyeSphere(center: Vec3, radius: number, look: Vec3, depth = 1, rings = 14, segments = 20) {
   const w = normalize(look);
   const u = normalize(Math.abs(w[1]) < 0.9 ? [w[2], 0, -w[0]] : [1, 0, 0]);
-  const v: Vec3 = [w[1] * u[2] - w[2] * u[1], w[2] * u[0] - w[0] * u[2], w[0] * u[1] - w[1] * u[0]];
+  const v: Vec3 = cross(w, u);
   const positions: number[] = [], uv: number[] = [], indices: number[] = [];
   for (let r = 0; r <= rings; r++) {
     const th = (r / rings) * Math.PI;
@@ -134,7 +134,7 @@ function whiskerTube(w: { root: Vec3; dir: Vec3; length: number; radius: number 
     const c = at(t), n = at(Math.min(1, t + 0.01)), q = at(Math.max(0, t - 0.01));
     const tan = normalize([n[0] - q[0], n[1] - q[1], n[2] - q[2]]);
     const u = normalize(Math.abs(tan[1]) < 0.9 ? [tan[2], 0, -tan[0]] : [1, 0, 0]);
-    const v: Vec3 = [tan[1] * u[2] - tan[2] * u[1], tan[2] * u[0] - tan[0] * u[2], tan[0] * u[1] - tan[1] * u[0]];
+    const v: Vec3 = cross(tan, u);
     const r = w.radius * (1 - 0.85 * t);
     for (let k = 0; k < sides; k++) {
       const a = (k / sides) * Math.PI * 2;

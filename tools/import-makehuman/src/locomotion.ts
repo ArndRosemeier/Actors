@@ -15,8 +15,8 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { type ClipDef, type ClipMotion, type LocomotionEvent, encodeClipI16 } from "@actors/core";
-import { type Bvh, mirrorBvh, parseBvh, poseFrame, rotate } from "./bvh";
+import { type ClipDef, type ClipMotion, type LocomotionEvent, encodeClipI16, quatApply as rotate } from "@actors/core";
+import { type Bvh, mirrorBvh, parseBvh, poseFrame } from "./bvh";
 import { CMU_URL, convertBvh } from "./cmu";
 
 const FPS = 30;

@@ -14,6 +14,7 @@
  * muscles or the breasts underneath. Garments with a hanging part use skirt
  * skinning (`legBlend`) and the leg colliders.
  */
+import { smoothstep } from "@actors/core";
 import type { MeshDef, ProxyDef } from "@actors/core";
 import type { GarmentInfo } from "@actors/human";
 import { BlobWriter } from "./blob";
@@ -42,7 +43,7 @@ import { type ObjData, type ObjFace, buildRenderMesh } from "./obj";
 
 const min = Math.min, max = Math.max;
 const clamp01 = (t: number) => max(0, min(1, t));
-const smooth = (t: number) => { const s = clamp01(t); return s * s * (3 - 2 * s); };
+const smooth = (t: number) => smoothstep(0, 1, t);
 
 /** Meters of garment per UV unit (matches the tights helper's normalized UVs, which set the fabric scale). */
 const UV_METERS = 1.669;

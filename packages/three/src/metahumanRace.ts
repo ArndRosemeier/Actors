@@ -8,6 +8,7 @@
  * - offsets on the simple face sliders (MetaHumanSet.simpleSliders: an orc's jaw, a goblin's nose),
  * - a uniform scale of the whole character (the ground stays under its feet).
  */
+import { ease } from "@actors/core";
 import type { BoneScale, Vec3 } from "@actors/core";
 
 export interface MetaHumanRace {
@@ -260,8 +261,8 @@ export function earTip(p: number[] | Float64Array, m: number, frame: EarFrame, a
   const t = Math.min(1.4, along - 0.05);
   if (t <= 0) return;
   // the ear itself (mask near 1), not the scalp above it in the falloff, which lies even farther up
-  const own = Math.min(1, Math.max(0, (m - 0.35) / 0.5));
-  const k = Math.pow(t, 2.2) * own * own * (3 - 2 * own) * amount;
+  const own = ease(Math.min(1, Math.max(0, (m - 0.35) / 0.5)));
+  const k = Math.pow(t, 2.2) * own * amount;
   p[0] += ux * k;
   p[1] += uy * k;
   p[2] += uz * k;

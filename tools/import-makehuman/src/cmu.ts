@@ -15,8 +15,8 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type ClipLibrary, type ClipLibraryRef, type Quat, type Vec3, encodeClipI16, normalize, quatAxisAngle, quatMul } from "@actors/core";
-import { type Bvh, parseBvh, poseFrame, rotate } from "./bvh";
+import { type ClipLibrary, type ClipLibraryRef, type Quat, type Vec3, encodeClipI16, normalize, quatAxisAngle, quatMul, quatApply as rotate } from "@actors/core";
+import { type Bvh, parseBvh, poseFrame } from "./bvh";
 
 export const CMU_URL = "https://raw.githubusercontent.com/una-dinosauria/cmu-mocap/master";
 /** Bump to re-convert cached clips after changing the conversion. */

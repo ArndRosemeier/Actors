@@ -3,7 +3,7 @@
  * since the rig's rest pose plus the bone's rest direction (the pack's
  * retargetable clip format, see @actors/core ClipDef), root motion in hip heights.
  */
-import { type ClipDef, type Quat, type Vec3, normalize, quatConjugate, quatMul } from "@actors/core";
+import { type ClipDef, type Quat, normalize, quatConjugate, quatMul, quatApply as rotate } from "@actors/core";
 import { type Gltf } from "../../import-makehuman/src/gltf";
 import { animLocals, restLocals, worldPose } from "../../import-makehuman/src/clips";
 import type { Rig } from "./rig";
@@ -32,11 +32,6 @@ export const CAT_CLIPS: [string, string, boolean, string][] = DOG_CLIPS.filter((
   name === "bark" ? "meow" : name === "howl" ? "yowl" : name,
   ...rest,
 ]);
-
-function rotate(q: Quat, v: Vec3): Vec3 {
-  const p = quatMul(quatMul(q, [v[0], v[1], v[2], 0]), quatConjugate(q));
-  return [p[0], p[1], p[2]];
-}
 
 /** q^t for a unit quaternion (shortest arc), so t scales the rotation angle. */
 function quatPow(q: Quat, t: number): Quat {

@@ -1,3 +1,4 @@
+import { ease } from "@actors/core";
 import { type HumanParams, sanitizeParams } from "./params";
 
 /**
@@ -63,7 +64,7 @@ export function wrinkleWeights(units: Record<string, number>, ageYears = 25, out
     let w = 0;
     const map = WRINKLES[g];
     for (const u in map) w += (units[u] ?? 0) * map[u];
-    out[i] = Math.min(1, Math.max(0, w) + rest[i] * age * age * (3 - 2 * age));
+    out[i] = Math.min(1, Math.max(0, w) + rest[i] * ease(age));
   });
   return out;
 }

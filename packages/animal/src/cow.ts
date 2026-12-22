@@ -4,6 +4,7 @@
  * breeds. The base body is a Braunvieh (Swiss Brown) cow of about 1.40 m at
  * the withers; the other presets reshape and recolour it.
  */
+import { hexToRgb as hex } from "@actors/core";
 import { clampShape, hoofedShapeOptions } from "./shape";
 import type { ShapeOptions } from "@actors/core";
 import type { RGB } from "./breeds";
@@ -125,7 +126,6 @@ export const COW_SHAPE_RANGES: Record<keyof CowShape, [number, number]> = {
   hornsLong: [0, 1],
 };
 
-const hex = (h: string): RGB => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
 
 export const COW_DEFAULT_COAT: CowCoat = {
   base: hex("#635343"), // grey-brown; the lighter #84745f read near white in daylight

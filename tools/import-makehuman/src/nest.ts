@@ -1,3 +1,4 @@
+import { cross } from "@actors/core";
 import { type Vec3, closestOnTriangle } from "./geometry";
 
 /** A worn garment's surface as an outer garment sees it: positions on the neutral body (local vertex indices) and its inflate. */
@@ -60,7 +61,7 @@ export function nestMoves(
     const p = (i: number) => [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]];
     const pa = p(a), pb = p(b), pc = p(c);
     const u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]], w = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
-    const f = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+    const f = cross(u, w);
     for (const v of [a, b, c]) for (let k = 0; k < 3; k++) normals[v * 3 + k] += f[k];
   }
   for (let v = 0; v < n; v++) {
@@ -88,7 +89,7 @@ export function nestMoves(
       if (best.tri < 0 || best.distance > reach) continue;
       const [a, b, c] = shell.tris[best.tri].map(pt);
       const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-      const f = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+      const f = cross(u, w);
       const fl = Math.hypot(f[0], f[1], f[2]) || 1;
       const nn = f.map((x) => x / fl);
       const along = (p[0] - best.point[0]) * nn[0] + (p[1] - best.point[1]) * nn[1] + (p[2] - best.point[2]) * nn[2];

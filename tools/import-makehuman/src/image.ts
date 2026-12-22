@@ -1,4 +1,4 @@
-import { smoothstep as smooth } from "@actors/core";
+import { smoothstep as smooth, linearToSrgb, srgbToLinear } from "@actors/core";
 import { readFileSync, writeFileSync } from "node:fs";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
@@ -181,8 +181,6 @@ function meanRgba(img: { width: number; height: number; data: Uint8Array }, samp
   return mean.map((v) => (n ? linearToSrgb(v / n) : 0.5)) as [number, number, number];
 }
 
-const srgbToLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-const linearToSrgb = (c: number) => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
 
 /** Mean sRGB colour (0..1) of an image's non-black pixels (e.g. a skin texture without its empty UV space). */
 export function meanColor(path: string, step = 7): [number, number, number] {

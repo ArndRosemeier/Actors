@@ -13,7 +13,7 @@
  *   run    a faster, longer bound with the tail streaming behind
  *   flick  the alarm tail flick
  */
-import { type ClipDef, type Quat, type Vec3, normalize, quatAxisAngle, quatConjugate, quatMul, add, sub, scaleVec3 as scale, dot, length as len, smoothstep as smooth } from "@actors/core";
+import { type ClipDef, type Quat, type Vec3, normalize, quatAxisAngle, quatConjugate, quatMul, add, sub, scaleVec3 as scale, dot, length as len, smoothstep as smooth, quatApply as rotate, quatFromTo } from "@actors/core";
 import type { Rig } from "./rig";
 
 const FPS = 30;
@@ -23,20 +23,7 @@ const X: Vec3 = [1, 0, 0], Y: Vec3 = [0, 1, 0], Z: Vec3 = [0, 0, 1];
 /** Phase distance on a loop (0..0.5). */
 const wrap = (x: number) => x - Math.floor(x);
 
-function rotate(q: Quat, v: Vec3): Vec3 {
-  const p = quatMul(quatMul(q, [v[0], v[1], v[2], 0]), quatConjugate(q));
-  return [p[0], p[1], p[2]];
-}
-
-function fromTo(a: Vec3, b: Vec3): Quat {
-  const u = normalize(a), v = normalize(b);
-  const d = dot(u, v);
-  if (d < -0.999999) return quatAxisAngle(Math.abs(u[0]) < 0.9 ? normalize([0, -u[2], u[1]]) : normalize([u[2], 0, -u[0]]), Math.PI);
-  const c: Vec3 = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-  const q: Quat = [c[0], c[1], c[2], 1 + d];
-  const l = Math.hypot(...q);
-  return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
-}
+const fromTo = (a: Vec3, b: Vec3): Quat => quatFromTo(normalize(a), normalize(b));
 
 /** A pose under construction: per bone its world rotation since the rest pose, plus a root offset. */
 export class Pose {

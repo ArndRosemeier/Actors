@@ -6,7 +6,7 @@
 // own space. `point` is the centre of the handle inside the fist, `axis` runs along the handle toward
 // the business end (blade tip, axe head, upper bow limb), `edge` is the leading edge or striking face,
 // and `thickness` is the handle's diameter where the hand sits.
-import { type Quat, type Vec3, normalize, quatAxisAngle, quatConjugate, quatMul, sub } from "./math";
+import { type Quat, type Vec3, normalize, quatAxisAngle, quatMul, sub, add, cross, dot, quatApply as rotate, scaleVec3 as scale } from "./math";
 import { quatFromTo } from "./retarget";
 
 /** Where and how a hand holds a weapon, in the weapon's own frame. */
@@ -47,14 +47,6 @@ export interface HandJoints {
 const PALM_DEPTH = 0.008;
 const BACK = 0.01;
 
-const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const scale = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
-const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const rotate = (q: Quat, v: Vec3): Vec3 => {
-  const p = quatMul(quatMul(q, [v[0], v[1], v[2], 0]), quatConjugate(q));
-  return [p[0], p[1], p[2]];
-};
 /** `v` without its part along unit `n`, normalised. */
 const across = (v: Vec3, n: Vec3): Vec3 => normalize(sub(v, scale(n, dot(v, n))));
 

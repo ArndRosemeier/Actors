@@ -10,7 +10,7 @@
 // MetaHumans share) through `Retargeter`, on a fitted skeleton built from the MetaHuman bones.
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { type ActorRuntime, type Clip, type PartMesh, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, add, computeNormals, createPose, fitProxy, mat3FromQuat, proxySkin, quatFromTo } from "@actors/core";
+import { type ActorRuntime, type Clip, type PartMesh, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, add, computeNormals, createPose, fitProxy, mat3FromQuat, proxySkin, quatFromTo, linearToSrgb, srgbToLinear, quatApply as qrot, quatMul as qmul } from "@actors/core";
 import { type ClothTintUniforms, clothLayerDepths, createClothMaterial, setClothLayerDepth } from "./materials";
 import { createPartGeometry, createPartMaterial } from "./parts";
 import { fitLeg, poseLeg, type LegFit } from "./legFit";
@@ -637,15 +637,9 @@ export function gridWeights(axis: readonly number[], x: number): [number, number
   return [i, i + 1, (x - axis[i]) / (axis[i + 1] - axis[i])];
 }
 
-const SRGB_TO_LINEAR = Float32Array.from({ length: 256 }, (_, i) => {
-  const c = i / 255;
-  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-});
+const SRGB_TO_LINEAR = Float32Array.from({ length: 256 }, (_, i) => srgbToLinear(i / 255));
 const LINEAR_STEPS = 8192;
-const LINEAR_TO_SRGB = Uint8Array.from({ length: LINEAR_STEPS + 1 }, (_, i) => {
-  const c = i / LINEAR_STEPS;
-  return Math.round((c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055) * 255);
-});
+const LINEAR_TO_SRGB = Uint8Array.from({ length: LINEAR_STEPS + 1 }, (_, i) => Math.round(linearToSrgb(i / LINEAR_STEPS) * 255));
 
 /**
  * Per texel of a size x size tone map: the weighted blend of grid tones divided by the reference tone (linear RGB,
@@ -3807,18 +3801,6 @@ function irisTint(mat: THREE.MeshStandardMaterial, uniforms: IrisUniforms): void
 }
 
 // ------------------------------------------------------------------ small quaternion helpers
-function qmul(a: Quat, b: Quat): Quat {
-  return [
-    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-  ];
-}
-function qrot(q: Quat, v: Vec3): Vec3 {
-  const p = qmul(qmul(q, [v[0], v[1], v[2], 0]), [-q[0], -q[1], -q[2], q[3]]);
-  return [p[0], p[1], p[2]];
-}
 
 /** Per garment (its mesh data): seams and neighbours of its render vertices, for pushing it out by its thickness. */
 const INFLATE_TOPOLOGY = new WeakMap<MeshData, { weld: Uint32Array | null; neighbours: { start: Uint32Array; list: Uint32Array } }>();

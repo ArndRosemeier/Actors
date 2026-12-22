@@ -1,4 +1,4 @@
-import { mulberry32 as rng } from "@actors/core";
+import { mulberry32 as rng, ease } from "@actors/core";
 import * as THREE from "three";
 
 /** Tileable value noise with several octaves. */
@@ -14,7 +14,7 @@ function tileNoise(size: number, cells: number, octaves: number, seed: number): 
         const fx = (x / size) * n, fy = (y / size) * n;
         const x0 = Math.floor(fx), y0 = Math.floor(fy);
         const tx = fx - x0, ty = fy - y0;
-        const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+        const sx = ease(tx), sy = ease(ty);
         const g = (i: number, j: number) => grid[((j % n) * n + (i % n))];
         const v = (g(x0, y0) * (1 - sx) + g(x0 + 1, y0) * sx) * (1 - sy) + (g(x0, y0 + 1) * (1 - sx) + g(x0 + 1, y0 + 1) * sx) * sy;
         out[y * size + x] += v * amp;

@@ -8,7 +8,7 @@
  * `saddle` bone (the rider's seat).
  */
 import { MeshoptSimplifier } from "meshoptimizer";
-import { type Vec3, normalize, add, sub, scaleVec3 as scale, lerp3 as lerp, dot, length as len, smoothstep } from "@actors/core";
+import { type Vec3, normalize, add, sub, scaleVec3 as scale, lerp3 as lerp, dot, length as len, smoothstep, cross } from "@actors/core";
 import type { BodyPart } from "./dog";
 import { type HorseBody, layer, ph, topLine } from "./horse";
 import { gradient, neighbours, project, relax, surfaceNets } from "./mesher";
@@ -145,7 +145,7 @@ export async function meshParts(parts: Part[], cell: number, triangles: number):
   for (let t = 0; t < indices.length; t += 3 * 7) {
     const [a, b, c] = [indices[t], indices[t + 1], indices[t + 2]].map((i) => [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]] as Vec3);
     const e1 = sub(b, a), e2 = sub(c, a);
-    const nrm: Vec3 = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    const nrm: Vec3 = cross(e1, e2);
     agree += Math.sign(dot(nrm, gradient(f, scale(add(add(a, b), c), 1 / 3))));
   }
   if (agree < 0) for (let i = 0; i < indices.length; i += 3) [indices[i + 1], indices[i + 2]] = [indices[i + 2], indices[i + 1]];

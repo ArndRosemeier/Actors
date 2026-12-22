@@ -1,3 +1,4 @@
+import { rgbToHex as toHex } from "@actors/core";
 import { Animal, type RGB } from "@actors/animal";
 import { RIDE } from "@actors/human";
 import HumanWorker from "@actors/human/worker?worker";
@@ -85,7 +86,6 @@ async function play(name: string | null): Promise<void> {
 }
 
 // --- Panel ---
-const toHex = (c: RGB) => "#" + c.map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("");
 const fromHex = (h: string): RGB => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255) as RGB;
 const CHICKEN_LABELS: Record<string, string> = { tan: "hackles", second: "dark", white: "light", nose: "beak", iris: "eye", hackleStripe: "hackle stripes", tailDark: "dark tail", fluffLight: "light fluff", tailWhite: "white tail tips", featherSize: "feather size" };
 const LABELS: Record<string, string> = {
