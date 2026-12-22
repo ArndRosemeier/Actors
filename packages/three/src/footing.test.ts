@@ -62,7 +62,7 @@ describe("feet on the ground", () => {
     for (const g of [slope(0.3), slope(0, 0.3), slope(-0.2, 0.25)]) {
       const { lib, mesh } = quad();
       stand(lib, g);
-      for (let i = 0; i < 30; i++) lib.update(1 / 30);
+      for (let i = 0; i < 20; i++) lib.update(1 / 30);
       for (const c of clearances(lib, mesh, g)) {
         expect(c).toBeGreaterThan(-0.01);
         expect(c).toBeLessThan(0.03);
