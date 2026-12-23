@@ -321,7 +321,7 @@ fn flying_pose(model: &engine::anim::AnimatedModel) -> engine::anim::AnimationCl
     let channels = local
         .iter()
         .map(|&q| engine::anim::JointChannels {
-            rotation: Some(engine::anim::QuatTrack { times: vec![0.0, duration], values: vec![q, q] }),
+            rotation: Some(engine::anim::QuatTrack { times: vec![0.0, duration].into(), values: vec![q, q].into() }),
             ..Default::default()
         })
         .collect();

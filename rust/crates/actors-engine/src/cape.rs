@@ -730,8 +730,8 @@ pub fn swing_cape(model: &mut AnimatedModel, rig: &CapeRig, clip: usize, wind: C
         if c.channels.len() <= j {
             c.channels.resize_with(j + 1, Default::default);
         }
-        c.channels[j].rotation = Some(QuatTrack { times: times.clone(), values });
-        c.channels[j].translation = Some(Vec3Track { times: times.clone(), values: shift });
+        c.channels[j].rotation = Some(QuatTrack { times: times.clone().into(), values: values.into() });
+        c.channels[j].translation = Some(Vec3Track { times: times.clone().into(), values: shift.into() });
     }
 }
 
@@ -948,19 +948,19 @@ mod tests {
             }
         }
         let mesh = SkinMesh {
-            positions,
-            normals,
-            uvs,
-            colors: Vec::new(),
-            joints,
-            weights,
-            indices: Vec::new(),
+            positions: positions.into(),
+            normals: normals.into(),
+            uvs: uvs.into(),
+            colors: Vec::new().into(),
+            joints: joints.into(),
+            weights: weights.into(),
+            indices: Vec::new().into(),
             albedo: None,
             maps: Default::default(),
             double_sided: false,
             material: "body".into(),
             morphs: Vec::new(),
-            push: Vec::new(),
+            push: Vec::new().into(),
         };
         let model = AnimatedModel {
             skeleton: Skeleton {

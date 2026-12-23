@@ -43,3 +43,4 @@ needless_range_loop = "allow"
 [patch.crates-io]
 wgpu = { git = "https://github.com/ArndRosemeier/Engine", branch = "main" }
 wgpu-core = { git = "https://github.com/ArndRosemeier/Engine", branch = "main" }
+gpu-alloc = { git = "https://github.com/ArndRosemeier/Engine", branch = "main" }

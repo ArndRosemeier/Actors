@@ -820,17 +820,17 @@ impl CharacterBuilder {
                 .iter()
                 .map(|r| JointChannels {
                     rotation: Some(QuatTrack {
-                        times: times.clone(),
+                        times: times.clone().into(),
                         values: r.as_chunks::<4>().0.iter().map(|q| Quat::from_xyzw(q[0], q[1], q[2], q[3])).collect(),
                     }),
                     ..Default::default()
                 })
                 .collect();
             channels[baked.root_index].translation = Some(Vec3Track {
-                times: times.clone(),
+                times: times.clone().into(),
                 values: baked.root_positions.as_chunks::<3>().0.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect(),
             });
-            out.push(AnimationClip { name, duration: times.last().copied().unwrap_or(0.0), channels });
+            out.push(AnimationClip { name, duration: times.last().copied().unwrap_or(0.0), channels: channels.into() });
         }
         Ok((out, travels))
     }
@@ -1029,18 +1029,18 @@ fn skin_mesh(md: &MeshData, shape: &ActorShape, hidden: &HashSet<u32>, m: Materi
     maps.roughness = m.roughness;
     maps.metallic = m.metallic;
     Ok(SkinMesh {
-        positions,
-        normals,
-        colors: vec![color; n],
-        uvs,
-        joints,
-        weights,
-        indices,
+        positions: positions.into(),
+        normals: normals.into(),
+        colors: vec![color; n].into(),
+        uvs: uvs.into(),
+        joints: joints.into(),
+        weights: weights.into(),
+        indices: indices.into(),
         double_sided: m.double_sided,
         albedo: m.albedo,
         maps,
         morphs: Vec::new(),
-        push: Vec::new(),
+        push: Vec::new().into(),
         material: md.name().to_owned(),
     })
 }
@@ -1124,7 +1124,7 @@ fn tail_sway(clip: &mut AnimationClip, extra: &[PartBone], first: usize, bind_lo
                     rest * yaw * pitch
                 })
                 .collect();
-            clip.channels[first + b].rotation = Some(QuatTrack { times: times.clone(), values });
+            clip.channels[first + b].rotation = Some(QuatTrack { times: times.clone().into(), values });
         }
     }
 }
@@ -1218,14 +1218,14 @@ fn part_mesh(p: &PartMesh, m: Material, lift: f32) -> SkinMesh {
         normals: (0..n).map(|i| v3(&p.normals, i).normalize_or_zero()).collect(),
         colors: (0..n).map(|i| Vec4::new(m.color[0] * shade(i), m.color[1] * shade(i), m.color[2] * shade(i), 1.0)).collect(),
         uvs: (0..n).map(|i| [p.uvs[i * 2], if skin { 1.0 - p.uvs[i * 2 + 1] } else { p.uvs[i * 2 + 1] }]).collect(),
-        joints: p.joints.as_chunks::<4>().0.to_vec(),
-        weights: p.weights.as_chunks::<4>().0.to_vec(),
-        indices: p.indices.clone(),
+        joints: p.joints.as_chunks::<4>().0.to_vec().into(),
+        weights: p.weights.as_chunks::<4>().0.to_vec().into(),
+        indices: p.indices.clone().into(),
         double_sided: m.double_sided,
         albedo: m.albedo,
         maps,
         morphs: Vec::new(),
-        push: Vec::new(),
+        push: Vec::new().into(),
         material: p.name.clone(),
     }
 }
