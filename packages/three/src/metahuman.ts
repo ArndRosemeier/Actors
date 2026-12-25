@@ -3747,7 +3747,8 @@ export function fillHoles(px: Uint8Array, hole: Uint8Array, W: number, H: number
 
 /**
  * Hair cards: coverage in the texture's alpha, colour from MetaHuman's melanin model (or a dye), per-strand
- * variation and grey strands from the atlas' seed channel (stored in red).
+ * variation and grey strands from the atlas' seed channel (stored in red): seed strictly below `white`, since texels
+ * with seed 0 lie along the strands' edges (with white 0 they turned grey and showed as light flecks).
  */
 function hairMaterial(src: THREE.MeshStandardMaterial, hair: MetaHumanHair | undefined, alphaTest: number): THREE.MeshStandardMaterial {
   const h = hair ?? { melanin: 0.5, redness: 0.2, white: 0, roughness: 0.4, groom: "" };
@@ -3776,7 +3777,7 @@ function hairMaterial(src: THREE.MeshStandardMaterial, hair: MetaHumanHair | und
           `vec4 hairTex = texture2D( map, vMapUv );
            float seed = hairTex.r;
            vec3 strand = diffuseColor.rgb * mix( 0.7, 1.35, seed ) * mix( 0.75, 1.0, hairTex.g );
-           strand = mix( strand, vec3( 0.32 ) * mix( 0.8, 1.15, seed ), step( seed, hairWhite * 0.85 ) );
+           strand = mix( strand, vec3( 0.32 ) * mix( 0.8, 1.15, seed ), 1.0 - step( hairWhite * 0.85, seed ) );
            diffuseColor = vec4( strand, diffuseColor.a * hairTex.a );`,
         );
     };
