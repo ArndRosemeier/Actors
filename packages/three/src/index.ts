@@ -314,6 +314,20 @@ export function reverseOffsets(material: THREE.Material | THREE.Material[]): voi
   }
 }
 
+/** Base vertices hidden under the layers over a mesh (updateHiddenSkin). */
+interface HiddenBase {
+  readonly size: number;
+  has(v: number): boolean;
+}
+
+/**
+ * Seam welds per mesh: seams don't open or close with the body shape, so every character of a pack
+ * shares them (each new crowd member rebuilt them, about 15 ms of main thread per person).
+ */
+const sharedWelds = new WeakMap<MeshData, Uint32Array | null>();
+/** Base-mesh vertex neighbours per runtime (the topology is the pack's, not the character's). */
+const sharedNeighbours = new WeakMap<ActorRuntime, { start: Uint32Array; list: Uint32Array }>();
+
 export class ThreeActor {
   readonly object = new THREE.Group();
   readonly meshes = new Map<string, THREE.SkinnedMesh>();
@@ -837,7 +851,10 @@ export class ThreeActor {
     for (const [n, mesh] of this.meshes) mesh.visible = this.shown.has(n);
     // Parts merged into the crowd mesh stay hidden (else a part shown and hidden again before the next frame drew twice).
     if (this.lods[level].merge) for (const n of this.shown) if (this.mergeable(this.data.get(n)!) && !this.crowdOverflow.has(n)) this.meshes.get(n)!.visible = false;
-    // Cutting the skin under garments is the slow part: only redo it when what is drawn changed.
+    // Cutting the skin under garments is the slow part: only redo it when what is drawn changed, and
+    // not before the first shape (a new character's look is set before its shape exists; applyShape
+    // cuts it then; done here too it cost a crowd member 50-100 ms of main thread for nothing).
+    if (!shape) return;
     const key = `${level}|${this.data.size}|${[...this.shown].sort().join(",")}`;
     if (key === this.shownKey) return;
     this.shownKey = key;
@@ -1064,7 +1081,6 @@ export class ThreeActor {
     }
   }
 
-  private readonly welds = new WeakMap<MeshData, Uint32Array | null>();
   private readonly ringsOf = new WeakMap<MeshData, { start: Uint32Array; list: Uint32Array }>();
 
   /**
@@ -1138,10 +1154,10 @@ export class ThreeActor {
    * sewn together), or null if no two share one. Found once, on the first shape (seams don't open or close with the body shape).
    */
   private seamWeld(data: MeshData, positions: Float32Array): Uint32Array | null {
-    let weld = this.welds.get(data);
+    let weld = sharedWelds.get(data);
     if (weld !== undefined) return weld;
     weld = seamWeldOf(data.map, positions);
-    this.welds.set(data, weld);
+    sharedWelds.set(data, weld);
     return weld;
   }
 
@@ -1258,6 +1274,8 @@ export class ThreeActor {
   /** Base-vertex neighbours over the body's triangles (CSR), built once. */
   private baseNeighbours(): { start: Uint32Array; list: Uint32Array } {
     if (this.neighbours) return this.neighbours;
+    const known = sharedNeighbours.get(this.runtime);
+    if (known) return (this.neighbours = known);
     const n = this.runtime.manifest.vertexCount;
     const sets: Set<number>[] = Array.from({ length: n }, () => new Set<number>());
     for (const data of this.runtime.meshes) {
@@ -1274,7 +1292,9 @@ export class ThreeActor {
     for (let i = 0; i < n; i++) start[i + 1] = start[i] + sets[i].size;
     const list = new Uint32Array(start[n]);
     for (let i = 0; i < n; i++) list.set([...sets[i]], start[i]);
-    return (this.neighbours = { start, list });
+    this.neighbours = { start, list };
+    sharedNeighbours.set(this.runtime, this.neighbours);
+    return this.neighbours;
   }
 
   /** Max-filter of per-base-vertex heights over `rings` rings of body neighbours (0 stays "none" unless a neighbour has one). */
@@ -1603,7 +1623,7 @@ export class ThreeActor {
   }
   private tucking = true;
 
-  private setTuck(data: MeshData, hide: Set<number>, base: (i: number) => number): void {
+  private setTuck(data: MeshData, hide: HiddenBase, base: (i: number) => number): void {
     const name = data.def.name;
     const old = this.tucks.get(name) ?? null;
     let next: Uint8Array | null = null;
@@ -1629,6 +1649,18 @@ export class ThreeActor {
     for (const data of this.rendered)
       if (data.hidesBaseVertices && this.shown.has(data.def.name)) covers.push({ layer: this.depthOrder(data), verts: data.hidesBaseVertices });
     const geometric = this.layerFit ? this.garmentCover(level) : new Map<string, Uint8Array>();
+    // Base vertices covered by the layers over a given one, marked once per layer (a Set rebuilt per mesh cost ~10 ms a character).
+    const hideOf = new Map<number, HiddenBase>();
+    const vertexCount = this.runtime.manifest.vertexCount;
+    const hideAt = (layer: number): HiddenBase => {
+      let h = hideOf.get(layer);
+      if (h) return h;
+      const marks = new Uint8Array(vertexCount);
+      let size = 0;
+      for (const c of covers) if (c.layer > layer) for (const v of c.verts) if (!marks[v]) (marks[v] = 1), size++;
+      hideOf.set(layer, (h = { size, has: (v: number) => marks[v] === 1 }));
+      return h;
+    };
     for (const data of this.rendered) {
       const { def } = data;
       const mesh = this.meshes.get(def.name);
@@ -1645,9 +1677,7 @@ export class ThreeActor {
       // Hidden garments keep their last index list; it is rebuilt when they are shown.
       if (isGarment && !this.shown.has(def.name)) continue;
       // Covered by what is drawn over it: a higher layer, or the same layer later in the outfit (shoes over socks).
-      const layer = this.depthOrder(data);
-      const hide = new Set<number>();
-      for (const c of covers) if (c.layer > layer) for (const v of c.verts) hide.add(v);
+      const hide = hideAt(this.depthOrder(data));
       const { map, dominant } = data;
       const indices = lodIndices(data, level);
       const base = (i: number) => (dominant ? dominant[map[i]] : map[i]);
