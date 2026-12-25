@@ -27,7 +27,16 @@ export class RayTargets implements RayTarget {
 
 /** Triangles in a uniform grid (cells as a flat list per cell), for rays that only reach a few centimetres. */
 export class TriangleGrid implements RayTarget {
-  private readonly cellOf = new Map<number, number>();
+  /** Cell number per grid cell inside the bounds (-1: empty), or, for a grid too big for that, a map by key. */
+  private readonly dense: Int32Array | null = null;
+  private readonly cellOf: Map<number, number> | null = null;
+  /** The dense grid's first cell and size per axis. */
+  private readonly ox = 0;
+  private readonly oy = 0;
+  private readonly oz = 0;
+  private readonly nx = 0;
+  private readonly ny = 0;
+  private readonly nz = 0;
   private readonly start: Uint32Array;
   private readonly list: Uint32Array;
   private readonly tris: Float32Array;
@@ -52,10 +61,11 @@ export class TriangleGrid implements RayTarget {
     this.tris = new Float32Array(count * 9);
     this.seen = new Uint32Array(count);
     const C = this.cell;
-    // Pass 1: every triangle's cell range, and how many triangles each cell gets.
+    // Pass 1: every triangle's cell range, and the bounds.
     const range = new Int32Array(count * 6);
     const used = new Uint8Array(count);
-    const counts: number[] = [];
+    const lo = this.lo, hi = this.hi;
+    const cmin = [Infinity, Infinity, Infinity], cmax = [-Infinity, -Infinity, -Infinity];
     let t = 0;
     for (const { positions: P, indices: I, skip } of parts)
       for (let k = 0; k < I.length; k += 3, t++) {
@@ -74,23 +84,44 @@ export class TriangleGrid implements RayTarget {
           if (z < z0) z0 = z;
           if (z > z1) z1 = z;
         }
+        // The bounds as stored (single precision), the cell range from the positions as given.
+        lo[0] = Math.min(lo[0], Math.fround(x0)), lo[1] = Math.min(lo[1], Math.fround(y0)), lo[2] = Math.min(lo[2], Math.fround(z0));
+        hi[0] = Math.max(hi[0], Math.fround(x1)), hi[1] = Math.max(hi[1], Math.fround(y1)), hi[2] = Math.max(hi[2], Math.fround(z1));
         const r = t * 6;
         range[r] = Math.floor(x0 / C), range[r + 1] = Math.floor(y0 / C), range[r + 2] = Math.floor(z0 / C);
         range[r + 3] = Math.floor(x1 / C), range[r + 4] = Math.floor(y1 / C), range[r + 5] = Math.floor(z1 / C);
-        for (let x = range[r]; x <= range[r + 3]; x++)
-          for (let y = range[r + 1]; y <= range[r + 4]; y++)
-            for (let z = range[r + 2]; z <= range[r + 5]; z++) {
-              const key = TriangleGrid.key(x, y, z);
-              let cell = this.cellOf.get(key);
-              if (cell === undefined) this.cellOf.set(key, (cell = counts.push(0) - 1));
-              counts[cell]++;
-            }
+        for (let c = 0; c < 3; c++) (cmin[c] = Math.min(cmin[c], range[r + c])), (cmax[c] = Math.max(cmax[c], range[r + 3 + c]));
       }
-    for (let t = 0; t < count * 9; t += 3) {
-      if (!used[Math.floor(t / 9)]) continue;
-      for (let c = 0; c < 3; c++) (this.lo[c] = Math.min(this.lo[c], this.tris[t + c])), (this.hi[c] = Math.max(this.hi[c], this.tris[t + c]));
+    // Cells inside the bounds as one flat array (a lookup per step of every ray), unless the bounds are huge.
+    const [ox, oy, oz] = cmin;
+    const nx = cmax[0] - ox + 1, ny = cmax[1] - oy + 1, nz = cmax[2] - oz + 1;
+    const dense = nx > 0 && ny > 0 && nz > 0 && nx * ny * nz <= 1 << 22;
+    if (dense) {
+      this.dense = new Int32Array(nx * ny * nz).fill(-1);
+      Object.assign(this, { ox, oy, oz, nx, ny, nz });
+    } else this.cellOf = new Map<number, number>();
+    // Cell numbers in the order cells are first met (as before), and how many triangles each gets.
+    const counts: number[] = [];
+    const cellAt = (x: number, y: number, z: number): number => {
+      if (this.dense) {
+        const i = ((x - ox) * ny + (y - oy)) * nz + (z - oz);
+        let cell = this.dense[i];
+        if (cell < 0) this.dense[i] = cell = counts.push(0) - 1;
+        return cell;
+      }
+      const key = TriangleGrid.key(x, y, z);
+      let cell = this.cellOf!.get(key);
+      if (cell === undefined) this.cellOf!.set(key, (cell = counts.push(0) - 1));
+      return cell;
+    };
+    for (let t = 0; t < count; t++) {
+      if (!used[t]) continue;
+      const r = t * 6;
+      for (let x = range[r]; x <= range[r + 3]; x++)
+        for (let y = range[r + 1]; y <= range[r + 4]; y++)
+          for (let z = range[r + 2]; z <= range[r + 5]; z++) counts[cellAt(x, y, z)]++;
     }
-    // Pass 2: fill.
+    // Pass 2: fill, triangles in order within each cell.
     this.start = new Uint32Array(counts.length + 1);
     for (let i = 0; i < counts.length; i++) this.start[i + 1] = this.start[i] + counts[i];
     this.list = new Uint32Array(this.start[counts.length]);
@@ -100,8 +131,20 @@ export class TriangleGrid implements RayTarget {
       const r = t * 6;
       for (let x = range[r]; x <= range[r + 3]; x++)
         for (let y = range[r + 1]; y <= range[r + 4]; y++)
-          for (let z = range[r + 2]; z <= range[r + 5]; z++) this.list[fill[this.cellOf.get(TriangleGrid.key(x, y, z))!]++] = t;
+          for (let z = range[r + 2]; z <= range[r + 5]; z++) this.list[fill[cellAt(x, y, z)]++] = t;
     }
+  }
+
+  /** The cell number at grid cell (x, y, z), -1 if empty. */
+  private cellNumber(x: number, y: number, z: number): number {
+    if (this.dense) {
+      x -= this.ox;
+      y -= this.oy;
+      z -= this.oz;
+      if (x < 0 || y < 0 || z < 0 || x >= this.nx || y >= this.ny || z >= this.nz) return -1;
+      return this.dense[(x * this.ny + y) * this.nz + z];
+    }
+    return this.cellOf!.get(TriangleGrid.key(x, y, z)) ?? -1;
   }
 
   /** Unit normal of triangle `t` (by its winding). */
@@ -131,11 +174,12 @@ export class TriangleGrid implements RayTarget {
     // Walk the cells along the ray in half-cell steps; the cells are big enough that this misses none.
     for (let s = 0; s <= reach + C * 0.5; s += C * 0.5) {
       if (best >= 0 && best < s - C) break;
-      const key = TriangleGrid.key(Math.floor((ox + dx * s) / C), Math.floor((oy + dy * s) / C), Math.floor((oz + dz * s) / C));
+      const cx = Math.floor((ox + dx * s) / C), cy = Math.floor((oy + dy * s) / C), cz = Math.floor((oz + dz * s) / C);
+      const key = TriangleGrid.key(cx, cy, cz);
       if (key === lastKey) continue;
       lastKey = key;
-      const cell = this.cellOf.get(key);
-      if (cell === undefined) continue;
+      const cell = this.cellNumber(cx, cy, cz);
+      if (cell < 0) continue;
       for (let j = this.start[cell]; j < this.start[cell + 1]; j++) {
         const t = this.list[j];
         if (this.seen[t] === stamp) continue;
@@ -173,7 +217,16 @@ export function surfaceNormals(positions: ArrayLike<number>, indices: ArrayLike<
     const e1x = positions[b] - positions[a], e1y = positions[b + 1] - positions[a + 1], e1z = positions[b + 2] - positions[a + 2];
     const e2x = positions[c] - positions[a], e2y = positions[c + 1] - positions[a + 1], e2z = positions[c + 2] - positions[a + 2];
     const fx = e1y * e2z - e1z * e2y, fy = e1z * e2x - e1x * e2z, fz = e1x * e2y - e1y * e2x;
-    for (const v of [a, b, c]) (out[v] += fx), (out[v + 1] += fy), (out[v + 2] += fz);
+    // Unrolled (an array literal per triangle was a third of the cost); same sums in the same order.
+    out[a] += fx;
+    out[a + 1] += fy;
+    out[a + 2] += fz;
+    out[b] += fx;
+    out[b + 1] += fy;
+    out[b + 2] += fz;
+    out[c] += fx;
+    out[c + 1] += fy;
+    out[c + 2] += fz;
   }
   if (weld !== undefined) {
     // Seams given (null: none): the first vertex of each group sums the group.
@@ -215,6 +268,7 @@ export const COVER_TILT = 55;
  * Per vertex of `indices`: 1 where the garments in `over` cover it (see the file comment), else 0.
  * Vertices outside `indices`, and with `only` those it leaves at 0, stay 0. With `poke` (metres), a vertex that has
  * already come out through a garment (one lies under it within `poke`) counts as covered too.
+ * `normals`: the surface's normals if known already (as `surfaceNormals(positions, indices, count, weld)` gives them).
  */
 export function coveredVertices(
   positions: ArrayLike<number>,
@@ -224,8 +278,9 @@ export function coveredVertices(
   weld?: Uint32Array | null,
   only?: Uint8Array,
   poke = 0,
+  normals?: Float32Array,
 ): Uint8Array {
-  const n = surfaceNormals(positions, indices, count, weld);
+  const n = normals ?? surfaceNormals(positions, indices, count, weld);
   const out = new Uint8Array(count);
   const done = new Uint8Array(count);
   const c = Math.cos((COVER_TILT * Math.PI) / 180), s = Math.sin((COVER_TILT * Math.PI) / 180);
