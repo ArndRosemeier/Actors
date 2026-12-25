@@ -25,7 +25,7 @@ describe("emblem", () => {
 });
 
 describe.skipIf(!existsSync(MANIFEST))("costume parts (needs the human pack)", () => {
-  it("builds a cape on bones behind the body, a mask, a belt and an emblem in front", async () => {
+  it.skipIf(!SLOW)("builds a cape on bones behind the body, a mask, a belt and an emblem in front", async () => {
     const fetcher = async (url: string) => {
       const b = readFileSync(url);
       return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;

@@ -95,7 +95,8 @@ const hairGraph = once(() =>
     const seed = tex.r;
     const base = input("mh.hairColour", new THREE.Color());
     const strand = base.mul(mix(0.7, 1.35, seed)).mul(mix(0.75, 1.0, tex.g)).toVar();
-    strand.assign(mix(strand, vec3(0.32).mul(mix(0.8, 1.15, seed)), step(seed, input("mh.hairWhite", 0).mul(0.85))));
+    // Grey strands: seed below white (strictly, so white 0 greys none: texels with seed 0 lie along the strands' edges).
+    strand.assign(mix(strand, vec3(0.32).mul(mix(0.8, 1.15, seed)), float(1).sub(step(input("mh.hairWhite", 0).mul(0.85), seed))));
     return vec4(strand, tex.a);
   })(),
 );

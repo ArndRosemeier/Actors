@@ -1029,6 +1029,7 @@ export class MetaHuman {
   private jointBuffers = new Map<THREE.Skeleton, Float64Array>();
   /** The garments' shared skeleton (the anchors) as dual quaternions, refilled each frame by the shells. */
   private garmentDq?: Float64Array;
+  private depthBase = 0;
   body: Record<string, number>;
   /** Face slider values (MetaHumanSet.faceSliders; missing = the character's own). */
   face: Record<string, number>;
@@ -2419,6 +2420,21 @@ export class MetaHuman {
    * vertex is placed over its spot of the posed skin at its own height, and outer garments lie further out than inner
    * ones, so neither the skin nor an inner garment shows through. Off: garments are skinned on their own.
    */
+  /**
+   * Extra depth (metres) every worn garment wins over the skin by, on top of the layer depths (default 0). The shells
+   * follow the pack's base body mapped onto this MetaHuman, and where the MetaHuman's own surface stands further out
+   * (a broad neck under a crew collar) its skin came through the collar in steps: 0.016 hides that (Scale's hero).
+   * Skin nearer the camera than that in front of a garment (a hand flat on the chest) is drawn behind it.
+   */
+  get garmentDepth(): number {
+    return this.depthBase;
+  }
+  set garmentDepth(metres: number) {
+    if (metres === this.depthBase) return;
+    this.depthBase = metres;
+    this.shellBound = null; // the depths are set when the shells bind
+  }
+
   get garmentShells(): boolean {
     return this.shellsOn;
   }
@@ -2572,7 +2588,7 @@ export class MetaHuman {
       return g;
     };
     // Outer layers win the depth test over inner ones by a few millimetres per layer (what the cut leaves at its edges).
-    const depths = clothLayerDepths(layers.map((l) => l.order));
+    const depths = clothLayerDepths(layers.map((l) => l.order)).map((d) => d + this.depthBase);
     layers.forEach((l, i) => setClothLayerDepth(this.worn.get(l.name)!.mesh.material as THREE.Material, depths[i]));
     for (const l of layers) {
       const mesh = this.worn.get(l.name)!.mesh;
@@ -3731,7 +3747,8 @@ export function fillHoles(px: Uint8Array, hole: Uint8Array, W: number, H: number
 
 /**
  * Hair cards: coverage in the texture's alpha, colour from MetaHuman's melanin model (or a dye), per-strand
- * variation and grey strands from the atlas' seed channel (stored in red).
+ * variation and grey strands from the atlas' seed channel (stored in red): seed strictly below `white`, since texels
+ * with seed 0 lie along the strands' edges (with white 0 they turned grey and showed as light flecks).
  */
 function hairMaterial(src: THREE.MeshStandardMaterial, hair: MetaHumanHair | undefined, alphaTest: number): THREE.MeshStandardMaterial {
   const h = hair ?? { melanin: 0.5, redness: 0.2, white: 0, roughness: 0.4, groom: "" };
@@ -3760,7 +3777,7 @@ function hairMaterial(src: THREE.MeshStandardMaterial, hair: MetaHumanHair | und
           `vec4 hairTex = texture2D( map, vMapUv );
            float seed = hairTex.r;
            vec3 strand = diffuseColor.rgb * mix( 0.7, 1.35, seed ) * mix( 0.75, 1.0, hairTex.g );
-           strand = mix( strand, vec3( 0.32 ) * mix( 0.8, 1.15, seed ), step( seed, hairWhite * 0.85 ) );
+           strand = mix( strand, vec3( 0.32 ) * mix( 0.8, 1.15, seed ), 1.0 - step( hairWhite * 0.85, seed ) );
            diffuseColor = vec4( strand, diffuseColor.a * hairTex.a );`,
         );
     };
