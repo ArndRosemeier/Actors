@@ -327,6 +327,18 @@ interface HiddenBase {
 const sharedWelds = new WeakMap<MeshData, Uint32Array | null>();
 /** Base-mesh vertex neighbours per runtime (the topology is the pack's, not the character's). */
 const sharedNeighbours = new WeakMap<ActorRuntime, { start: Uint32Array; list: Uint32Array }>();
+/** Render-vertex neighbours per mesh (with its seams welded): the mesh's topology, the same for every character. */
+const sharedRings = new WeakMap<MeshData, { start: Uint32Array; list: Uint32Array }>();
+/** Whether a garment is modelled as several shells (see isShell): a property of the garment, found once per pack. */
+const sharedShells = new WeakMap<MeshData, boolean>();
+/**
+ * Smoothed push directions (see smoothNormals) per shape's normals and mesh: the layer fit writes a garment's
+ * positions several times per shape, each time smoothing the same normals again (a fifth of its cost).
+ * `levels[k]` is the field after k smoothing steps (not normalized), `out[k]` the normalized result.
+ */
+/** The base body's surface normals per shape (garmentCover's skin test; the same for every outfit on that shape). */
+const skinNormals = new WeakMap<Float32Array, Float32Array>();
+const smoothedNormals = new WeakMap<Float32Array, Map<MeshData, { weld: Uint32Array | null; levels: Float32Array[]; out: Float32Array[] }>>();
 
 export class ThreeActor {
   readonly object = new THREE.Group();
@@ -451,6 +463,7 @@ export class ThreeActor {
    */
   setGarmentOrder(names: readonly string[]): void {
     this.garmentOrder = [...names];
+    this.depthMemo.clear();
     this.orderLayers();
     this.updateLifts(); // which fitted garment sits on which
   }
@@ -495,6 +508,7 @@ export class ThreeActor {
       if (data.def.internal || this.data.has(data.def.name)) continue;
       this.rendered.push(data);
       this.data.set(data.def.name, data);
+      this.depthMemo.clear();
       // Optional meshes start hidden; of several meshes in a slot, the first is shown.
       const slot = data.def.slot;
       const visible = !data.def.optional && !(slot && this.slotsSeen.has(slot));
@@ -1081,24 +1095,31 @@ export class ThreeActor {
     }
   }
 
-  private readonly ringsOf = new WeakMap<MeshData, { start: Uint32Array; list: Uint32Array }>();
-
   /**
    * Per render vertex: the source normals averaged over seams (`weld`) and smoothed `iterations`
    * times over the mesh's neighbours, normalized. Direction to push a garment out without folding it.
    */
   private smoothNormals(data: MeshData, normals: Float32Array, weld: Uint32Array | null, iterations: number): Float32Array {
     const map = data.map, n = map.length;
-    const rings = this.renderRings(data, weld);
-    let cur = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) {
-      const r = (weld ? weld[i] : i) * 3, s = map[i] * 3;
-      cur[r] += normals[s];
-      cur[r + 1] += normals[s + 1];
-      cur[r + 2] += normals[s + 2];
+    let perShape = smoothedNormals.get(normals);
+    if (!perShape) smoothedNormals.set(normals, (perShape = new Map()));
+    let cached = perShape.get(data);
+    if (!cached || cached.weld !== weld) {
+      const first = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) {
+        const r = (weld ? weld[i] : i) * 3, s = map[i] * 3;
+        first[r] += normals[s];
+        first[r + 1] += normals[s + 1];
+        first[r + 2] += normals[s + 2];
+      }
+      perShape.set(data, (cached = { weld, levels: [first], out: [] }));
     }
-    const { start, list } = rings;
-    for (let it = 0; it < iterations; it++) {
+    const done = cached.out[iterations];
+    if (done) return done;
+    const { start, list } = this.renderRings(data, weld);
+    const { levels } = cached;
+    while (levels.length <= iterations) {
+      const cur = levels[levels.length - 1];
       const next = new Float32Array(n * 3);
       for (let v = 0; v < n; v++) {
         if (start[v + 1] === start[v]) continue;
@@ -1114,8 +1135,9 @@ export class ThreeActor {
         next[v * 3 + 1] = y / l;
         next[v * 3 + 2] = z / l;
       }
-      cur = next;
+      levels.push(next);
     }
+    const cur = levels[iterations];
     const out = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) {
       const r = (weld ? weld[i] : i) * 3;
@@ -1124,12 +1146,13 @@ export class ThreeActor {
       out[i * 3 + 1] = cur[r + 1] / l;
       out[i * 3 + 2] = cur[r + 2] / l;
     }
+    cached.out[iterations] = out;
     return out;
   }
 
   /** Render-vertex neighbours over the mesh's triangles (CSR), with welded seams as one vertex (the first of each group). */
   private renderRings(data: MeshData, weld: Uint32Array | null): { start: Uint32Array; list: Uint32Array } {
-    let rings = this.ringsOf.get(data);
+    let rings = sharedRings.get(data);
     if (rings) return rings;
     const n = data.map.length;
     const sets: Set<number>[] = Array.from({ length: n }, () => new Set<number>());
@@ -1145,7 +1168,7 @@ export class ThreeActor {
     for (let i = 0; i < n; i++) start[i + 1] = start[i] + sets[i].size;
     const list = new Uint32Array(start[n]);
     for (let i = 0; i < n; i++) list.set([...sets[i]], start[i]);
-    this.ringsOf.set(data, (rings = { start, list }));
+    sharedRings.set(data, (rings = { start, list }));
     return rings;
   }
 
@@ -1315,6 +1338,17 @@ export class ThreeActor {
 
   /** Where a garment is drawn among the worn ones, inner first: its layer, then its place in the outfit on that layer. */
   private depthOrder(data: MeshData): number {
+    const known = this.depthMemo.get(data);
+    if (known !== undefined) return known;
+    const order = this.depthOrderOf(data);
+    this.depthMemo.set(data, order);
+    return order;
+  }
+
+  /** depthOrder per mesh, until the outfit order or the meshes change (the layer fit asks for it per vertex pair). */
+  private readonly depthMemo = new Map<MeshData, number>();
+
+  private depthOrderOf(data: MeshData): number {
     const layer = garmentLayer(data.def);
     const name = data.def.lodOf ?? data.def.name;
     let rank = 0;
@@ -1865,7 +1899,6 @@ export class ThreeActor {
 
   /** Extra push-out per render vertex of a fitted garment (negative: pulled in), so layers clear each other (see resolveCrossings). */
   private readonly clearance = new Map<string, Float32Array>();
-  private readonly shells = new WeakMap<MeshData, boolean>();
 
   /**
    * True for a garment modelled as several shells (a shoe with its lining and sole): most of its
@@ -1873,7 +1906,7 @@ export class ThreeActor {
    * piece without tearing its shells apart, so resolveCrossings moves what is under it instead.
    */
   private isShell(data: MeshData, positions: ArrayLike<number>, indices: ArrayLike<number>): boolean {
-    let shell = this.shells.get(data);
+    let shell = sharedShells.get(data);
     if (shell !== undefined) return shell;
     const n = data.map.length;
     const N = surfaceNormals(positions, indices, n);
@@ -1886,7 +1919,7 @@ export class ThreeActor {
       if (grid.ray(positions[i * 3] + N[i * 3] * e, positions[i * 3 + 1] + N[i * 3 + 1] * e, positions[i * 3 + 2] + N[i * 3 + 2] * e, N[i * 3], N[i * 3 + 1], N[i * 3 + 2], 0.01) >= 0) hits++;
     }
     shell = seen > 0 && hits / seen > 0.3;
-    this.shells.set(data, shell);
+    sharedShells.set(data, shell);
     return shell;
   }
 
@@ -1930,6 +1963,17 @@ export class ThreeActor {
     const nb = this.baseNeighbours();
     const P = shape.positions, BN = shape.normals;
     const positionsOf = (d: MeshData) => this.meshes.get(d.def.name)!.geometry.getAttribute("position").array as Float32Array;
+    // Surface normals per worn mesh, until its positions are written again (inner garments are met by every outer one, each pass).
+    const normalsOf = new Map<MeshData, Float32Array>();
+    const normals = (d: MeshData, P: Float32Array, idx: Uint32Array, w: Uint32Array | null) => {
+      let N = normalsOf.get(d);
+      if (!N) normalsOf.set(d, (N = surfaceNormals(P, idx, d.map.length, w)));
+      return N;
+    };
+    const write = (d: MeshData) => {
+      this.writePositions(d, shape);
+      normalsOf.delete(d);
+    };
     const clearOf = (d: MeshData) => {
       let c = this.clearance.get(d.def.name);
       if (!c) this.clearance.set(d.def.name, (c = new Float32Array(d.map.length)));
@@ -1973,7 +2017,7 @@ export class ThreeActor {
       let fixedGrid: TriangleGrid | null = null;
       for (let pass = 0; pass < (movable ? CLEAR_PASSES : 1); pass++) {
         const PO = positionsOf(outer);
-        const NO = surfaceNormals(PO, idxO, nO, weld);
+        const NO = normals(outer, PO, idxO, weld);
         const gridO = movable ? new TriangleGrid([{ positions: PO, indices: idxO, skip: nearCover }]) : (fixedGrid ??= new TriangleGrid([{ positions: PO, indices: idxO, skip: nearCover }]));
         const need = new Float32Array(nO);
         let pushed = false;
@@ -1982,7 +2026,7 @@ export class ThreeActor {
           const src = d.def.source as { proxy?: string };
           const pullable = d.def.role === "body" || (!d.def.tags?.includes("solid") && !this.isShell(d, PI, idx));
           const w = this.seamWeld(d, this.source(shape, d).positions);
-          return { d, P: PI, idx, N: surfaceNormals(PI, idx, d.map.length, w), bind: src.proxy ? this.runtime.proxies.get(src.proxy) : undefined, pullable, weld: w };
+          return { d, P: PI, idx, N: normals(d, PI, idx, w), bind: src.proxy ? this.runtime.proxies.get(src.proxy) : undefined, pullable, weld: w };
         });
         // Inner vertices outside this garment: pulled in under it, or else it moves out past them.
         for (const part of parts) {
@@ -2040,7 +2084,7 @@ export class ThreeActor {
             }
             const c = clearOf(d);
             for (let i = 0; i < pull.length; i++) c[i] -= pull[i];
-            this.writePositions(d, shape);
+            write(d);
           }
         }
         // This garment's vertices under an inner one: out past it.
@@ -2091,7 +2135,7 @@ export class ThreeActor {
         }
         const extra = clearOf(outer);
         for (let i = 0; i < nO; i++) extra[i] = Math.min(CLEAR_MAX, extra[i] + cur[weld ? weld[i] : i]);
-        this.writePositions(outer, shape);
+        write(outer);
       }
     }
   }
@@ -2138,7 +2182,10 @@ export class ThreeActor {
       }
       const near = this.dilate(Float32Array.from(under), 3);
       const only = Uint8Array.from(near, (h) => (h ? 1 : 0));
-      const covered = coveredVertices(shape.positions, skin, this.runtime.manifest.vertexCount, new RayTargets(opaque.map(gridOf)), undefined, only);
+      const count = this.runtime.manifest.vertexCount;
+      let normals = skinNormals.get(shape.positions);
+      if (!normals) skinNormals.set(shape.positions, (normals = surfaceNormals(shape.positions, skin, count)));
+      const covered = coveredVertices(shape.positions, skin, count, new RayTargets(opaque.map(gridOf)), undefined, only, 0, normals);
       for (const data of this.rendered) {
         if (data.def.role !== "body" || !data.dominant && data.def.source.kind !== "base") continue;
         const flags = new Uint8Array(data.map.length);
