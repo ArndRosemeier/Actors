@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-// The check before every merge to main: what GitHub CI ran on every push and pull request until
-// 2026-12-17 (ci.yml, rust.yml). Tests run where the work is done, not on GitHub (Arnd,
-// 2026-12-17: GitHub is congested at times, and we run the tests anyway). Exit 0 is green;
-// merge only on green.
+// The check of main, after every merge (Arnd, 2026-12-29: merge first, check afterwards). Tests
+// run where the work is done, not on GitHub (Arnd, 2026-12-17). Exit 0 is green; when main fails,
+// fix it or take the change back, with another merge.
 //
 //   npm run check            typecheck, the fast tests, the viewer build; the Rust port when
 //                            rust/ differs from origin/main
