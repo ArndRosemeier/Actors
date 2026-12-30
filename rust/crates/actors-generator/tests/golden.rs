@@ -36,6 +36,7 @@ struct CaseOptions {
     robot: Option<bool>,
     skeletal: Option<bool>,
     age_years: Option<f64>,
+    spread: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -144,6 +145,7 @@ fn matches_typescript_generator() {
             robot: c.options.robot,
             skeletal: c.options.skeletal,
             age_years: c.options.age_years,
+            spread: c.options.spread,
         };
         prev = random_config(&cat, &prev, &options, &mut SeededRandom::new(c.seed * 1000.0 + i as f64));
         let before = failures.len();

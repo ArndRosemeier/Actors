@@ -336,6 +336,9 @@ pub struct RandomOptions {
     /// Age in years (a game's citizen of a known age), kept to the adult range; grey hair follows
     /// it. Default: random 18-73. A seed keeps its body and face shape either way.
     pub age_years: Option<f64>,
+    /// How far body and face stray from the middle, 0..1 (default 1): the build sliders, the shape
+    /// sliders and the face and body details (about 0.6 for a street crowd of everyday people).
+    pub spread: Option<f64>,
     /// Race of the new character (default: the base's race and mix).
     pub race: Option<RaceChoiceOption>,
     /// Make a robot (true), a human (false), or keep the base's kind (none).
@@ -365,16 +368,18 @@ fn short_hair(id: &str) -> bool {
 
 /// A random adult character based on `base` (its animation and, if asked, outfit are kept).
 /// The procedural skin's tone (0 light .. 1 dark) for a body's ancestry: African ancestry darkest,
-/// Asian in between, European lightest, with a spread of about a fifth either way (`u` in [0, 1)).
+/// Asian in between, European lightest, the strongest ancestry counting most (weights squared), with
+/// a spread of about a sixth either way (`u` in [0, 1)).
 pub fn random_skin_tone(body: &HumanParams, u: f64) -> f64 {
-    let sum = (body.african + body.asian + body.caucasian).max(1e-6);
-    let melanin = (body.african * 0.85 + body.asian * 0.35 + body.caucasian * 0.08) / sum;
-    (melanin + (u - 0.5) * 0.4).clamp(0.0, 1.0)
+    let (a, s, c) = (body.african.powi(2), body.asian.powi(2), body.caucasian.powi(2));
+    let melanin = (a * 0.95 + s * 0.4 + c * 0.06) / (a + s + c).max(1e-6);
+    (melanin + (u - 0.5) * 0.3).clamp(0.0, 1.0)
 }
 
 pub fn random_config(catalog: &CharacterCatalog, base: &CharacterConfig, options: &RandomOptions, r: &mut dyn Random) -> CharacterConfig {
     let d = data();
-    let mid = |spread: f64, r: &mut dyn Random| 0.5 + (r.next() - 0.5) * spread;
+    let k = options.spread.unwrap_or(1.0).clamp(0.0, 1.0);
+    let mid = |spread: f64, r: &mut dyn Random| 0.5 + (r.next() - 0.5) * spread * k;
     let mut skeletal =
         catalog.skeletal.is_some() && options.skeletal.unwrap_or(if options.robot == Some(true) { false } else { base.skeletal });
     let mut robot = catalog.robot.is_some() && !skeletal && options.robot.unwrap_or(base.robot);
@@ -412,13 +417,13 @@ pub fn random_config(catalog: &CharacterCatalog, base: &CharacterConfig, options
     let mut details = IndexMap::new();
     for dc in &catalog.details {
         if r.next() < 0.15 {
-            details.insert(dc.id.clone(), (r.next() - if dc.min < 0.0 { 0.5 } else { 0.0 }) * 0.8);
+            details.insert(dc.id.clone(), (r.next() - if dc.min < 0.0 { 0.5 } else { 0.0 }) * 0.8 * k);
         }
     }
     let mut shape = IndexMap::new();
     for s in &actors_human::tables().shape_sliders {
         if r.next() < 0.5 {
-            shape.insert(s.id.clone(), js_round((r.next() - 0.5) * 80.0) / 100.0);
+            shape.insert(s.id.clone(), js_round((r.next() - 0.5) * 80.0 * k) / 100.0);
         }
     }
     let hair_pool: Vec<&Choice> =

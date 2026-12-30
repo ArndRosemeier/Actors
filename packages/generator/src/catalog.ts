@@ -780,6 +780,12 @@ export interface RandomOptions {
    * Default: random 18-73. A seed keeps its body and face shape either way.
    */
   ageYears?: number;
+  /**
+   * How far body and face stray from the middle, 0..1 (default 1): the build sliders, the shape
+   * sliders and the face and body details. A street crowd of everyday people looks right at about
+   * 0.6; 1 gives the full range (an editor's "randomize"). The random draws are the same either way.
+   */
+  spread?: number;
   /** Race of the new character, "any" for one from `catalog.races` (default: the base's race and mix). */
   race?: RaceId | "any";
   /** Make a robot (true), a human (false), or keep the base's kind (default). Robots get a random robot look. */
@@ -798,7 +804,8 @@ const SHORT_HAIR = /short|afro/;
 export function randomConfig(catalog: CharacterCatalog, base: CharacterConfig, options: RandomOptions = {}): CharacterConfig {
   const r = options.random ?? Math.random;
   const pick = <T>(list: T[]): T | undefined => list[Math.floor(r() * list.length)];
-  const mid = (spread: number) => 0.5 + (r() - 0.5) * spread;
+  const k = Math.min(1, Math.max(0, options.spread ?? 1));
+  const mid = (spread: number) => 0.5 + (r() - 0.5) * spread * k;
   // Robots and skeletons only when the catalog offers them; one of them when it offers no living people.
   let skeletal = !!catalog.skeletal && (options.skeletal ?? (options.robot ? false : base.skeletal));
   let robot = !!catalog.robot && !skeletal && (options.robot ?? base.robot);
@@ -824,10 +831,10 @@ export function randomConfig(catalog: CharacterCatalog, base: CharacterConfig, o
     caucasian: eth[order[2]],
   };
   const details: Record<string, number> = {};
-  for (const d of catalog.details) if (r() < 0.15) details[d.id] = (r() - (d.min < 0 ? 0.5 : 0)) * 0.8;
+  for (const d of catalog.details) if (r() < 0.15) details[d.id] = (r() - (d.min < 0 ? 0.5 : 0)) * 0.8 * k;
   // Shape sliders vary the build and face in ways people read (shoulders, hips, jaw...).
   const shape: Record<string, number> = {};
-  for (const s of SHAPE_SLIDERS) if (r() < 0.5) shape[s.id] = Math.round((r() - 0.5) * 80) / 100;
+  for (const s of SHAPE_SLIDERS) if (r() < 0.5) shape[s.id] = Math.round((r() - 0.5) * 80 * k) / 100;
   const hairPool = catalog.hair.filter((h) => !(h.id in PROCEDURAL_HAIR) && (female || SHORT_HAIR.test(h.id)));
   const old = body.ageYears > 60 && r() < 0.7;
   const presets = catalog.outfits.filter((o) => !o.gender || o.gender === (female ? "female" : "male"));
@@ -896,10 +903,11 @@ function ageOf(u: number, fixed: number | undefined): number {
 
 /**
  * The procedural skin's tone (0 light .. 1 dark) for a body's ancestry: African ancestry darkest,
- * Asian in between, European lightest, with a spread of about a fifth either way (`u` in [0, 1)).
+ * Asian in between, European lightest, the strongest ancestry counting most (weights squared), with
+ * a spread of about a sixth either way (`u` in [0, 1)).
  */
 export function randomSkinTone(body: Pick<HumanParams, "african" | "asian" | "caucasian">, u: number): number {
-  const sum = Math.max(1e-6, body.african + body.asian + body.caucasian);
-  const melanin = (body.african * 0.85 + body.asian * 0.35 + body.caucasian * 0.08) / sum;
-  return Math.min(1, Math.max(0, melanin + (u - 0.5) * 0.4));
+  const a = body.african ** 2, s = body.asian ** 2, c = body.caucasian ** 2;
+  const melanin = (a * 0.95 + s * 0.4 + c * 0.06) / Math.max(1e-6, a + s + c);
+  return Math.min(1, Math.max(0, melanin + (u - 0.5) * 0.3));
 }

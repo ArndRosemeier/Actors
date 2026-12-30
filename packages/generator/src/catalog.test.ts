@@ -117,6 +117,17 @@ describe("randomConfig", () => {
     expect(randomSkinTone({ african: 1, asian: 0, caucasian: 0 }, 0.5)).toBeGreaterThan(randomSkinTone({ african: 0, asian: 0, caucasian: 1 }, 0.5) + 0.5);
     expect(randomConfig(catalog, base, { random: seededRandom(1), ageYears: 3 }).body.ageYears).toBe(ADULT_MIN_AGE);
   });
+
+  it("keeps everyday people nearer the middle with a smaller spread", () => {
+    for (let s = 0; s < 20; s++) {
+      const wide = randomConfig(catalog, base, { random: seededRandom(s) });
+      const calm = randomConfig(catalog, base, { random: seededRandom(s), spread: 0.5 });
+      for (const key of ["muscle", "weight", "height", "proportions"] as const) expect(calm.body[key] - 0.5).toBeCloseTo((wide.body[key] - 0.5) * 0.5, 9);
+      for (const [id, v] of Object.entries(wide.details)) expect(calm.details[id]).toBeCloseTo(v * 0.5, 9);
+      expect(calm.hair).toBe(wide.hair);
+      expect(calm.skinTone).toBe(wide.skinTone);
+    }
+  });
 });
 
 describe("race looks", () => {
