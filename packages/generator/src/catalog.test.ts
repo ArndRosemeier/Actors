@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ADULT_MIN_AGE, RACE_IDS } from "@actors/human";
-import { type CharacterCatalog, DEFAULT_ROBOT_LOOK, DEFAULT_SKELETAL_LOOK, SKELETAL_PALETTES, sanitizeSkeletalLook, GARMENT_COLORS, ROBOT_PALETTES, sanitizeRobotLook, concealedGarments, OUTFITS, defaultConfig, outfitGarments, randomConfig, resolveOutfit, seededRandom } from "./catalog";
+import { type CharacterCatalog, DEFAULT_ROBOT_LOOK, DEFAULT_SKELETAL_LOOK, SKELETAL_PALETTES, sanitizeSkeletalLook, GARMENT_COLORS, ROBOT_PALETTES, sanitizeRobotLook, concealedGarments, OUTFITS, defaultConfig, outfitGarments, randomConfig, randomSkinTone, resolveOutfit, seededRandom } from "./catalog";
 
 const IDS = ["briefs", "bra", "tshirt", "jeans", "socks", "skirt", "skirt-mini", "dress", "sneakers"];
 const catalog: CharacterCatalog = {
@@ -98,6 +98,24 @@ describe("randomConfig", () => {
     const f = randomConfig(catalog, base, { random: seededRandom(1), gender: "female" });
     expect(f.body.gender).toBeLessThan(0.2);
     expect(catalog.outfits.some((o) => JSON.stringify(outfitGarments(o, f.body)) === JSON.stringify(f.outfit))).toBe(true);
+  });
+
+  it("gives people skin tones by ancestry and keeps a given age", () => {
+    const tones = new Set<number>();
+    for (let s = 0; s < 40; s++) {
+      const c = randomConfig(catalog, base, { random: seededRandom(s), ageYears: 67 });
+      expect(c.body.ageYears).toBe(67);
+      expect(c.skinTone).toBeGreaterThanOrEqual(0);
+      expect(c.skinTone).toBeLessThanOrEqual(1);
+      tones.add(Math.round(c.skinTone * 10));
+      // The same seed without it has the same build and face shape.
+      const free = randomConfig(catalog, base, { random: seededRandom(s) });
+      expect({ ...free.body, ageYears: 67 }).toEqual(c.body);
+      expect(free.details).toEqual(c.details);
+    }
+    expect(tones.size).toBeGreaterThan(4);
+    expect(randomSkinTone({ african: 1, asian: 0, caucasian: 0 }, 0.5)).toBeGreaterThan(randomSkinTone({ african: 0, asian: 0, caucasian: 1 }, 0.5) + 0.5);
+    expect(randomConfig(catalog, base, { random: seededRandom(1), ageYears: 3 }).body.ageYears).toBe(ADULT_MIN_AGE);
   });
 });
 

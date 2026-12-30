@@ -775,6 +775,11 @@ export interface RandomOptions {
   animation?: boolean;
   /** Restrict gender: "female", "male" or "any" (default). */
   gender?: "female" | "male" | "any";
+  /**
+   * Age in years (a game's citizen of a known age); grey hair follows it. Kept to the adult range.
+   * Default: random 18-73. A seed keeps its body and face shape either way.
+   */
+  ageYears?: number;
   /** Race of the new character, "any" for one from `catalog.races` (default: the base's race and mix). */
   race?: RaceId | "any";
   /** Make a robot (true), a human (false), or keep the base's kind (default). Robots get a random robot look. */
@@ -807,7 +812,7 @@ export function randomConfig(catalog: CharacterCatalog, base: CharacterConfig, o
   const body: HumanParams = {
     ...base.body,
     gender: female ? r() * 0.15 : 1 - r() * 0.15,
-    ageYears: Math.round(ADULT_MIN_AGE + r() * Math.min(55, MAX_AGE - ADULT_MIN_AGE)),
+    ageYears: ageOf(r(), options.ageYears),
     muscle: mid(0.9),
     weight: mid(0.9),
     height: mid(0.9),
@@ -845,6 +850,13 @@ export function randomConfig(catalog: CharacterCatalog, base: CharacterConfig, o
     brows: pick(catalog.brows)?.id ?? base.brows,
   };
   const parts = raceParts(race, race2, base.raceMix, body, r);
+  // (In the order they were drawn before: a seed keeps its character.)
+  const seed = r();
+  const animation = options.animation ? (pick(catalog.animations.filter((a) => !a.library))?.id ?? base.animation) : base.animation;
+  const robotLook = robot ? randomRobotLook(r) : base.robotLook;
+  const skeletalLook = skeletal ? randomSkeletalLook(r) : base.skeletalLook;
+  // Drawn last, so every other choice of a seed stays as it was before skin tones were random.
+  const skinTone = randomSkinTone(body, r());
   return fitConfig(catalog, {
     ...base,
     race,
@@ -854,6 +866,7 @@ export function randomConfig(catalog: CharacterCatalog, base: CharacterConfig, o
     details,
     shape,
     ...humanLook,
+    skinTone,
     skinColor: look?.skinColor ?? null,
     eyeColor: look?.eyeColor ?? null,
     eyeGlow: look?.eyeGlow ?? 0,
@@ -861,16 +874,32 @@ export function randomConfig(catalog: CharacterCatalog, base: CharacterConfig, o
     skinPattern: look?.skinPattern ?? "none",
     patternStrength: look?.patternStrength ?? base.patternStrength,
     patternColor: look?.patternColor ?? null,
-    seed: r(),
+    seed,
     ...(look ? { hair: look.hair, hairColor: look.hairColor, brows: look.brows } : {}),
     ...parts,
     outfit,
     garmentColors: outfitPreset ? { ...outfitPreset.colors, ...garmentColors } : base.garmentColors,
-    animation: options.animation ? (pick(catalog.animations.filter((a) => !a.library))?.id ?? base.animation) : base.animation,
+    animation,
     // Robot and skeleton exclude each other; an explicit option wins over the base.
     robot,
-    robotLook: robot ? randomRobotLook(r) : base.robotLook,
+    robotLook,
     skeletal,
-    skeletalLook: skeletal ? randomSkeletalLook(r) : base.skeletalLook,
+    skeletalLook,
   });
+}
+
+/** A random adult age in years (`u` in [0, 1)), or `fixed` kept to the adult range. */
+function ageOf(u: number, fixed: number | undefined): number {
+  if (fixed !== undefined) return Math.min(MAX_AGE, Math.max(ADULT_MIN_AGE, fixed));
+  return Math.round(ADULT_MIN_AGE + u * Math.min(55, MAX_AGE - ADULT_MIN_AGE));
+}
+
+/**
+ * The procedural skin's tone (0 light .. 1 dark) for a body's ancestry: African ancestry darkest,
+ * Asian in between, European lightest, with a spread of about a fifth either way (`u` in [0, 1)).
+ */
+export function randomSkinTone(body: Pick<HumanParams, "african" | "asian" | "caucasian">, u: number): number {
+  const sum = Math.max(1e-6, body.african + body.asian + body.caucasian);
+  const melanin = (body.african * 0.85 + body.asian * 0.35 + body.caucasian * 0.08) / sum;
+  return Math.min(1, Math.max(0, melanin + (u - 0.5) * 0.4));
 }
