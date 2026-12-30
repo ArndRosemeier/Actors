@@ -42,7 +42,7 @@ pub use config::{
 };
 pub use data::{data as tables, GeneratorData};
 pub use random::{
-    race_parts, random_config, random_race_look, random_robot_look, random_skeletal_look, rgb_to_hex, Gender, RaceChoiceOption, Random,
-    RandomOptions, SeededRandom,
+    race_parts, random_config, random_race_look, random_robot_look, random_skeletal_look, random_skin_tone, rgb_to_hex, Gender,
+    RaceChoiceOption, Random, RandomOptions, SeededRandom,
 };
 pub use themes::{filter_catalog, fits_themes, ThemeFilter};

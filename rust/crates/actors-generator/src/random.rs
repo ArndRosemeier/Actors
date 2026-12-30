@@ -333,6 +333,9 @@ pub struct RandomOptions {
     pub animation: bool,
     /// Restrict gender: "female", "male" (default: any).
     pub gender: Option<Gender>,
+    /// Age in years (a game's citizen of a known age), kept to the adult range; grey hair follows
+    /// it. Default: random 18-73. A seed keeps its body and face shape either way.
+    pub age_years: Option<f64>,
     /// Race of the new character (default: the base's race and mix).
     pub race: Option<RaceChoiceOption>,
     /// Make a robot (true), a human (false), or keep the base's kind (none).
@@ -361,6 +364,14 @@ fn short_hair(id: &str) -> bool {
 }
 
 /// A random adult character based on `base` (its animation and, if asked, outfit are kept).
+/// The procedural skin's tone (0 light .. 1 dark) for a body's ancestry: African ancestry darkest,
+/// Asian in between, European lightest, with a spread of about a fifth either way (`u` in [0, 1)).
+pub fn random_skin_tone(body: &HumanParams, u: f64) -> f64 {
+    let sum = (body.african + body.asian + body.caucasian).max(1e-6);
+    let melanin = (body.african * 0.85 + body.asian * 0.35 + body.caucasian * 0.08) / sum;
+    (melanin + (u - 0.5) * 0.4).clamp(0.0, 1.0)
+}
+
 pub fn random_config(catalog: &CharacterCatalog, base: &CharacterConfig, options: &RandomOptions, r: &mut dyn Random) -> CharacterConfig {
     let d = data();
     let mid = |spread: f64, r: &mut dyn Random| 0.5 + (r.next() - 0.5) * spread;
@@ -384,7 +395,11 @@ pub fn random_config(catalog: &CharacterCatalog, base: &CharacterConfig, options
     let order = pick(r, &ORDERS).copied().unwrap_or(ORDERS[0]);
     let mut body = base.body;
     body.gender = if female { r.next() * 0.15 } else { 1.0 - r.next() * 0.15 };
-    body.age_years = js_round(ADULT_MIN_AGE + r.next() * 55f64.min(MAX_AGE - ADULT_MIN_AGE));
+    let u = r.next();
+    body.age_years = match options.age_years {
+        Some(a) => a.clamp(ADULT_MIN_AGE, MAX_AGE),
+        None => js_round(ADULT_MIN_AGE + u * 55f64.min(MAX_AGE - ADULT_MIN_AGE)),
+    };
     body.muscle = mid(0.9, r);
     body.weight = mid(0.9, r);
     body.height = mid(0.9, r);
@@ -463,6 +478,8 @@ pub fn random_config(catalog: &CharacterCatalog, base: &CharacterConfig, options
     };
     let robot_look = if robot { random_robot_look(r) } else { base.robot_look.clone() };
     let skeletal_look = if skeletal { random_skeletal_look(r) } else { base.skeletal_look.clone() };
+    // Drawn last, so every other choice of a seed stays as it was before skin tones were random.
+    let skin_tone = random_skin_tone(&body, r.next());
     let mut c = CharacterConfig {
         race,
         race2,
@@ -474,6 +491,7 @@ pub fn random_config(catalog: &CharacterCatalog, base: &CharacterConfig, options
         hair,
         hair_color,
         brows,
+        skin_tone,
         skin_color: look.as_ref().and_then(|l| l.skin_color.clone()),
         eye_color: look.as_ref().map(|l| l.eye_color.clone()),
         eye_glow: look.as_ref().map_or(0.0, |l| l.eye_glow),
