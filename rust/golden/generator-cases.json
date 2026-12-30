@@ -12,7 +12,8 @@
     { "name": "fantasy", "seed": 10, "options": { "race": "any" }, "allow": "fantasy" },
     { "name": "city", "seed": 11, "options": { "race": "any" }, "allow": "city" },
     { "name": "scifi", "seed": 12, "options": {}, "allow": "scifi" },
-    { "name": "robots-only", "seed": 13, "options": {}, "allow": "robotsOnly" }
+    { "name": "robots-only", "seed": 13, "options": {}, "allow": "robotsOnly" },
+    { "name": "citizen", "seed": 14, "options": { "gender": "female", "ageYears": 67, "outfit": false, "race": "human" }, "allow": "city" }
   ],
   "randomCount": 60,
   "allows": {
