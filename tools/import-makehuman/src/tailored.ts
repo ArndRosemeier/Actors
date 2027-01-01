@@ -14,7 +14,7 @@ import { GARMENT_LODS, simplifyLevels } from "./lod";
 import type { MedievalOutput } from "./medieval";
 
 /** The archive. A new one = a new release `tailored-data-<n>` and this line. */
-export const TAILORED_DATA = "https://github.com/ArndRosemeier/Actors/releases/download/tailored-data-1/tailored-data-1.tar.gz";
+export const TAILORED_DATA = "https://github.com/ArndRosemeier/Actors/releases/download/tailored-data-2/tailored-data-2.tar.gz";
 
 /** What the archive holds (the outfit presets are checked against it). */
 export const TAILORED = `
