@@ -66,8 +66,8 @@ for (const race of races)
           const d = h * 1.75;
           const [name, close] = view.split("@");
           const dir = { front: [0, 0, 1], back: [0, 0, -1], side: [1, 0, 0], left: [-1, 0, 0], rightquarter: [-0.7, 0, 0.7], threequarter: [0.7, 0, 0.7], backquarter: [-0.7, 0, -0.7] }[name] ?? [0, 0, 1];
-          // view@hips, view@chest, view@hands: closer on that part
-          const focus = close === "chest" ? mh.bones.get("spine_04")?.getWorldPosition(new THREE()) : close === "hands" ? mh.bones.get("hand_r").getWorldPosition(new THREE()) : close ? pelvis : null;
+          // view@hips, view@chest, view@hands, view@neck: closer on that part
+          const focus = close === "chest" ? mh.bones.get("spine_04")?.getWorldPosition(new THREE()) : close === "neck" ? mh.bones.get("neck_01").getWorldPosition(new THREE()) : close === "hands" ? mh.bones.get("hand_r").getWorldPosition(new THREE()) : close ? pelvis : null;
           if (focus) stage.view([focus.x + dir[0] * dist, focus.y + 0.05, focus.z + dir[2] * dist], [focus.x, focus.y, focus.z]);
           else stage.view([pelvis.x + dir[0] * d, mid + 0.1, pelvis.z + dir[2] * d], [pelvis.x, mid, pelvis.z]);
           stage.renderer.render(stage.scene, stage.camera);

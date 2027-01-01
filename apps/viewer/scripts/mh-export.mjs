@@ -54,7 +54,7 @@ if (game) {
       await mh.wear(runtime, outfit.filter((n) => runtime.manifest.meshes.some((m) => m.name === n)));
       for (let i = 0; i < 100; i++) {
         let ok = true;
-        mh.object.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material)) if (m.map && !m.map.image) ok = false; });
+        mh.object.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material)) for (const t of [m.map, m.normalMap, m.roughnessMap, m.emissiveMap]) if (t && !t.image) ok = false; });
         if (ok) break;
         await new Promise((r) => setTimeout(r, 100));
       }
@@ -101,7 +101,7 @@ for (const outfit of spec.outfits) {
     // textures must be in before the exporter reads them
     for (let i = 0; i < 100; i++) {
       let ok = true;
-      mh.object.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material)) if (m.map && !m.map.image) ok = false; });
+      mh.object.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material)) for (const t of [m.map, m.normalMap, m.roughnessMap, m.emissiveMap]) if (t && !t.image) ok = false; });
       if (ok) break;
       await new Promise((r) => setTimeout(r, 100));
     }

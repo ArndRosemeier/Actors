@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "import:human": "tsx tools/import-makehuman/src/import.ts",
+    "import:tailored": "tsx tools/import-makehuman/src/import-tailored.ts",
     "dev": "npm run dev --workspace @actors/viewer",
     "build": "npm run build --workspace @actors/viewer",
     "test": "vitest run --no-file-parallelism --reporter=default --reporter=json --outputFile.json=node_modules/.vitest-times.json && node scripts/ci/fast-limit.mjs node_modules/.vitest-times.json",

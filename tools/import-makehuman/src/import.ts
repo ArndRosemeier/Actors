@@ -44,6 +44,8 @@ import { snugMoves } from "./snug";
 import { buildMedieval } from "./medieval";
 import { buildGoldenAge } from "./golden-age";
 import { buildNavy } from "./navy";
+import { SKIRT_BLEND } from "./skirtBlend";
+import { buildTailored, tailoredFolder } from "./tailored";
 import { type Vec3, closestOnTriangle, packTriangles, rayHitsAny } from "./geometry";
 import { HAIRSTYLES, PACK_LICENCE } from "./hairstyles";
 import { GARMENT_LODS, HAIR_LODS, type LodSteps, SMALL_LODS, humanLods, ready as meshoptReady, simplifyLevels } from "./lod";
@@ -628,12 +630,6 @@ async function main() {
   // Skirts: CC0 garments from MakeHuman's skirts01 asset pack. Skirt skinning hangs them
   // between the legs (averaged thigh weights) so a stride doesn't split or pierce them.
   const SKIRTS_PACK = `${MH_PACKS}/skirts01/skirts01_cc0.zip`;
-  const SKIRT_BLEND: ProxyDef["legBlend"] = {
-    remap: { calf_l: "thigh_l", calf_r: "thigh_r", foot_l: "thigh_l", foot_r: "thigh_r", ball_l: "thigh_l", ball_r: "thigh_r" },
-    pairs: [["thigh_l", "thigh_r"]],
-    hip: "pelvis",
-    hipShare: 0.35,
-  };
   const SKIRTS: [string, string, string, number][] = [
     ["skirt", "toigo_long_full_skirt", "Long skirt", 0.004],
     ["skirt-mini", "frankyaye_mini_skirt_01", "Mini skirt", 0.004],
@@ -688,7 +684,7 @@ async function main() {
 
   // Medieval clothing and armour (generated; each in its own file, loaded when worn).
   mkdirSync(join(out, "garments"), { recursive: true });
-  const medieval = buildMedieval({ ...garmentCtx, obj, facesOf, coveredBody, skirtBlend: SKIRT_BLEND! });
+  const medieval = buildMedieval({ ...garmentCtx, obj, facesOf, coveredBody, skirtBlend: SKIRT_BLEND });
   proxies.push(...medieval.proxies);
   meshes.push(...medieval.meshes);
   for (const { file, data } of medieval.files) writeFileSync(join(out, file), data);
@@ -697,7 +693,7 @@ async function main() {
   console.log(`Medieval: ${medieval.meshes.length} garments, ${(medieval.files.reduce((s, f) => s + f.data.byteLength, 0) / 1e6).toFixed(1)} MB`);
 
   // Golden age of Hollywood (1920s-50s): coat, suspenders, furs, feathers and jewellery (generated).
-  const golden = buildGoldenAge({ ...garmentCtx, obj, facesOf, coveredBody, skirtBlend: SKIRT_BLEND! }, out);
+  const golden = buildGoldenAge({ ...garmentCtx, obj, facesOf, coveredBody, skirtBlend: SKIRT_BLEND }, out);
   proxies.push(...golden.proxies);
   meshes.push(...golden.meshes);
   for (const { file, data } of golden.files) writeFileSync(join(out, file), data);
@@ -705,8 +701,17 @@ async function main() {
   Object.assign(garmentInfo, golden.info);
   console.log(`Golden age: ${golden.meshes.length} garments, ${(golden.files.reduce((s, f) => s + f.data.byteLength, 0) / 1e6).toFixed(1)} MB`);
 
+  // The near-future wardrobe and the space suit, made by AssetGenerator's tailor (fetched as a finished bundle).
+  const tailored = buildTailored(tailoredFolder(CACHE, arg("tailored")), P, SKIRT_BLEND, out);
+  proxies.push(...tailored.proxies);
+  meshes.push(...tailored.meshes);
+  for (const { file, data } of tailored.files) writeFileSync(join(out, file), data);
+  Object.assign(garmentLabels, tailored.labels);
+  Object.assign(garmentInfo, tailored.info);
+  console.log(`Tailored: ${tailored.meshes.length} garments, ${(tailored.files.reduce((s, f) => s + f.data.byteLength, 0) / 1e6).toFixed(1)} MB`);
+
   // Age-of-sail navies (about 1800): seamen, marines and officers (generated).
-  const navy = buildNavy({ ...garmentCtx, obj, facesOf, coveredBody, skirtBlend: SKIRT_BLEND! }, out);
+  const navy = buildNavy({ ...garmentCtx, obj, facesOf, coveredBody, skirtBlend: SKIRT_BLEND }, out);
   proxies.push(...navy.proxies);
   meshes.push(...navy.meshes);
   for (const { file, data } of navy.files) writeFileSync(join(out, file), data);

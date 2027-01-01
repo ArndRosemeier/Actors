@@ -1,6 +1,6 @@
 {
   "name": "@actors/generator",
-  "version": "0.56.8",
+  "version": "0.57.0",
   "private": true,
   "type": "module",
   "main": "src/index.ts",
@@ -9,9 +9,9 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@actors/core": "0.56.8",
-    "@actors/human": "0.56.8",
-    "@actors/three": "0.56.8"
+    "@actors/core": "0.57.0",
+    "@actors/human": "0.57.0",
+    "@actors/three": "0.57.0"
   },
   "peerDependencies": {
     "three": ">=0.180.0"

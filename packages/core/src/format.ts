@@ -24,7 +24,7 @@ export interface BufferRef {
 
 export interface MaterialHint {
   /** Free-form material kind the renderer adapter maps to its own material. */
-  kind: "skin" | "eye" | "cloth" | "hair" | "teeth" | "mouth" | "fur" | "other";
+  kind: "skin" | "eye" | "cloth" | "glass" | "hair" | "teeth" | "mouth" | "fur" | "other";
   color?: [number, number, number];
   roughness?: number;
 }
@@ -69,8 +69,11 @@ export interface MeshDef {
   inflate?: number;
   /** Mutually exclusive alternatives share a slot (e.g. "body" for low/high detail). */
   slot?: string;
-  /** Textures shipped with the pack, relative to the manifest. */
-  textures?: Partial<Record<"color" | "normal" | "maskA" | "maskB" | "maskC", string>>;
+  /**
+   * Textures shipped with the pack, relative to the manifest. `orm` is glTF's packing (red occlusion, green
+   * roughness, blue metalness), `glow` is light given off (sRGB).
+   */
+  textures?: Partial<Record<"color" | "normal" | "orm" | "glow" | "maskA" | "maskB" | "maskC", string>>;
   /** Free-form hints for adapters (e.g. which gender a body part belongs to). */
   tags?: string[];
   /**

@@ -56,9 +56,9 @@ import {
 } from "./tsl";
 import type { MeshData, PartMesh } from "@actors/core";
 import type { ActorMaterialKit, ThreeActor } from "../index";
-import { MAX_COLLIDERS, type ColliderUniforms } from "../colliders";
+import { MAX_COLLIDERS, clothTent, type ColliderUniforms } from "../colliders";
 import { garmentLayer } from "../layers";
-import { WRINKLE_SLOPE, createSkinUniforms, type ClothTintUniforms, type SkinUniforms } from "../materials";
+import { WRINKLE_SLOPE, createSkinUniforms, dressSurface, glassSettings, type ClothTintUniforms, type SkinUniforms } from "../materials";
 import { METAL_FABRICS, fabricNormalMap, lashAlphaMap, poreNormalMap } from "../procedural";
 import { type ScreenTexturePool, useScreenMaterial } from "../screens";
 import { beardTexture, leafTexture, robotMaterialParams } from "../parts";
@@ -460,6 +460,11 @@ export function createNodeClothMaterial(
   return useNodeDqs(feed(mat, { "tint.color": () => tint.uTint.value, "tint.mix": () => tint.uTintMix.value, "tint.meanLum": () => tint.uTintMeanLum.value, "tint.pattern": () => tint.uTintPattern.value, "cloth.map": () => map }));
 }
 
+/** Clear glass (see createGlassMaterial). */
+export function createNodeGlassMaterial(color: THREE.Color, roughness = 0.04): MeshStandardNodeMaterial {
+  return useNodeDqs(new MeshStandardNodeMaterial(glassSettings(color, roughness)));
+}
+
 const clipMask = once(() => attribute("clipValue", "float").greaterThanEqual(0));
 
 /** Cuts away fragments where the `clipValue` attribute is below 0 (smooth garment hems). */
@@ -475,6 +480,7 @@ const collidersGraph = once(() => {
   const center = input("cap.center", new THREE.Vector3());
   const sway = input("cap.sway", new THREE.Vector3());
   const pivot = input("cap.pivot", new THREE.Vector3());
+  const tent = input("cap.tent", 1.6);
   return Fn(() => {
     const p = vec3(positionLocal).toVar();
     // Cloth motion first (see colliders.ts SWAY): a pendulum hung between the hips, lagging their turn.
@@ -560,7 +566,9 @@ const collidersGraph = once(() => {
         const h = clamp(dot(p.sub(a), axis), 0, len);
         const d = p.sub(a.add(axis.mul(h))).toVar();
         const dist = d.length().toVar();
-        const soft = r.mul(1.6).toVar();
+        // At the hip of an upright thigh the reach is the garment's own (see colliders.ts).
+        const low = i % 2 === 0 ? max(smoothstep(0.1, 0.6, h.div(len)), smoothstep(0.1, 0.4, float(1).sub(axis.y.abs()))) : float(1);
+        const soft = r.mul(mix(tent, 1.6, low)).toVar();
         If(dist.lessThan(soft), () => {
           // Monotonic remap [0, soft] -> [r, soft]: stacked cloth layers keep their order.
           const target = r.add(soft.sub(r).mul(dist.div(soft)));
@@ -599,9 +607,10 @@ const collidersGraph = once(() => {
 });
 
 /** Pushes a skirt-like garment out of the leg capsules after skinning (see colliders.ts). */
-export function useNodeColliders<T extends THREE.Material>(material: T, c: ColliderUniforms): T {
+export function useNodeColliders<T extends THREE.Material>(material: T, c: ColliderUniforms, tent = clothTent(undefined)): T {
+  material.userData.clothTent = tent;
   (material as unknown as { positionNode: N }).positionNode = collidersGraph();
-  const inputs: Inputs = { "cap.center": () => c.uCenter.value, "cap.sway": () => c.uSway.value, "cap.pivot": () => c.uPivot.value };
+  const inputs: Inputs = { "cap.center": () => c.uCenter.value, "cap.sway": () => c.uSway.value, "cap.pivot": () => c.uPivot.value, "cap.tent": () => tent };
   for (let i = 0; i < MAX_COLLIDERS; i++) {
     inputs[`cap.a${i}`] = () => c.uCapA.value[i];
     inputs[`cap.b${i}`] = () => c.uCapB.value[i];
@@ -717,7 +726,7 @@ export function createNodeCrowdMaterial(actor: ThreeActor): MeshStandardNodeMate
 export function nodeMeshMaterial(data: MeshData, actor: ThreeActor): THREE.Material {
   const { def } = data;
   const color = new THREE.Color(...(def.material.color ?? [0.8, 0.8, 0.8]));
-  const tex = (key: "color" | "normal" | "maskA" | "maskB" | "maskC", srgb = false) => {
+  const tex = (key: "color" | "normal" | "orm" | "glow" | "maskA" | "maskB" | "maskC", srgb = false) => {
     const file = def.textures?.[key];
     return file ? actor.texture(file, srgb) : null;
   };
@@ -741,15 +750,18 @@ export function nodeMeshMaterial(data: MeshData, actor: ThreeActor): THREE.Mater
         return mat;
       }
       return createNodeLashMaterial(new THREE.Color(0.05, 0.035, 0.03)); // linear: near black either way
+    case "glass":
+      return createNodeGlassMaterial(color, def.material.roughness);
     case "cloth": {
       const fabric = def.tags?.find((t) => t.startsWith("fabric:"))?.slice(7) ?? "smooth";
       const layer = garmentLayer(def);
       const mean = def.textures?.color ? new THREE.Color().setRGB(...(def.material.color ?? [0.5, 0.5, 0.5]), THREE.SRGBColorSpace) : color;
       const meanLum = 0.2126 * mean.r + 0.7152 * mean.g + 0.0722 * mean.b;
       let mat: THREE.Material = createNodeClothMaterial(color, def.material.roughness ?? 0.7, fabric, layer, tex("color", true), tex("normal"), meanLum, actor.screenTextures);
+      dressSurface(mat, tex("orm"), tex("glow", true));
       if (data.clip) mat = useNodeClip(mat);
       const blended = def.source.kind === "proxy" && actor.runtime.manifest.proxies.find((p) => p.name === (def.source as { proxy: string }).proxy)?.legBlend;
-      return blended ? useNodeColliders(mat, actor.colliders) : mat;
+      return blended ? useNodeColliders(mat, actor.colliders, clothTent(def.tags)) : mat;
     }
     default:
       return useNodeDqs(new MeshStandardNodeMaterial({ color, roughness: def.material.roughness ?? 0.6 }));

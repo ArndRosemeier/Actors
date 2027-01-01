@@ -1,5 +1,6 @@
 export * from "./catalog";
 export * from "./future-outfits";
+export * from "./near-future-outfits";
 export * from "./medieval-outfits";
 export * from "./golden-age-outfits";
 export * from "./themes";

@@ -496,6 +496,12 @@ mh.release("r");                                       // gives the object back 
 - **Other skeletons:** `new Holds(rig)` from `@actors/three` works for any skeleton with game-engine hand bones (`hand_r`, `index_metacarpal_r`, `index_01_r` ... `thumb_03_r`, `upperarm_l`, `lowerarm_l`); call `holds.update()` each frame after the animation.
 - **Checking a grip:** `metahuman.html?...&weapon=sword` (stand-ins: `sword`, `dagger`, `greatsword`, `axe`, `staff`, `shield`, several with commas, or a `.glb` URL; options per weapon after `@`: `l`, `t20` for a tilt, `u90` for a turn, `rev`, e.g. `sword@t20,shield.glb@l`) and `node apps/viewer/scripts/grip-shot.mjs <weapon> <clip> <seconds> <out.png> [hand|axis|palm|back|body]` for stills; clip-reel films with `&weapon=` in its URL.
 
+## Near-future wardrobe and space suit (0.57.0)
+
+Outfit presets `space-suit`, `space-suit-open`, `crew-*`, `fleet-*`, `city-*`, `jungle-*`, `port-crew` and `workshop` (`packages/generator/src/near-future-outfits.ts`), theme `near-future`. The garments combine like all others: `["fine-knit", "crew-jacket", "slim-trousers", "crew-boots"]`. Shirts (`fine-knit`, `plain-shirt`) go under open jackets; closed jackets replace them. Helmet and visor belong together (`suit-helmet`, `suit-visor`); the helmet sits on the suit's neck ring and the head turns inside it. On MetaHumans: `mh.wear(runtime, outfit.garments)` without the underwear, which nobody sees.
+
+They come from AssetGenerator's `tools/tailor` as an archive on the release `tailored-data-<n>` (`TAILORED_DATA` in `tools/import-makehuman/src/tailored.ts`). To change or add one: build it there, make the bundle (`python -m tools.tailor.bundle`), look at it with `npm run import:tailored -- --bundle <folder>` and `node apps/viewer/scripts/outfit-sheet.mjs`, then attach the archive to a new release and change that line.
+
 ## Hero costumes
 
 Capes (that swing in Engine), collars, masks, belts and chest emblems with their finishes: see

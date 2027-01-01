@@ -222,5 +222,120 @@
   "tunic",
   "cloth-shoes",
   "corinthian-helmet"
+ ],
+ "space-suit": [
+  "suit-body",
+  "suit-shell",
+  "suit-gloves",
+  "suit-cap",
+  "suit-helmet",
+  "suit-visor"
+ ],
+ "space-suit-open": [
+  "suit-body",
+  "suit-shell",
+  "suit-cap"
+ ],
+ "crew-pilot": [
+  "flight-coverall",
+  "crew-boots"
+ ],
+ "crew-engineer": [
+  "work-coverall",
+  "crew-boots"
+ ],
+ "crew-captain": [
+  "fine-knit",
+  "crew-jacket",
+  "slim-trousers",
+  "crew-boots"
+ ],
+ "crew-medic": [
+  "medic-tunic",
+  "slim-trousers",
+  "street-shoes"
+ ],
+ "crew-hand": [
+  "plain-shirt",
+  "padded-vest",
+  "cargo-trousers",
+  "crew-boots"
+ ],
+ "fleet-officer": [
+  "fleet-tunic",
+  "fleet-trousers",
+  "dress-boots"
+ ],
+ "fleet-field": [
+  "fleet-field-jacket",
+  "fleet-trousers",
+  "crew-boots"
+ ],
+ "fleet-winter": [
+  "fleet-greatcoat",
+  "fleet-trousers",
+  "dress-boots"
+ ],
+ "city-coat": [
+  "fine-knit",
+  "wrap-coat",
+  "slim-trousers",
+  "street-shoes"
+ ],
+ "city-tunic": [
+  "wrap-tunic",
+  "slim-trousers",
+  "street-shoes"
+ ],
+ "city-jacket": [
+  "plain-shirt",
+  "collarless-jacket",
+  "slim-trousers",
+  "street-shoes"
+ ],
+ "city-shell": [
+  "fine-knit",
+  "shell-jacket",
+  "slim-trousers",
+  "street-shoes"
+ ],
+ "city-office": [
+  "fine-knit",
+  "plain-blazer",
+  "slim-trousers",
+  "dress-boots"
+ ],
+ "city-dress": [
+  "long-dress",
+  "dress-boots"
+ ],
+ "jungle-scout": [
+  "plain-shirt",
+  "jungle-jacket",
+  "jungle-trousers",
+  "field-boots",
+  "field-hat"
+ ],
+ "jungle-settler": [
+  "plain-shirt",
+  "jungle-trousers",
+  "field-boots"
+ ],
+ "jungle-rain": [
+  "rain-shell",
+  "jungle-trousers",
+  "field-boots",
+  "field-hat"
+ ],
+ "port-crew": [
+  "port-jacket",
+  "cargo-trousers",
+  "crew-boots"
+ ],
+ "workshop": [
+  "plain-shirt",
+  "craft-apron",
+  "slim-trousers",
+  "crew-boots"
  ]
 }

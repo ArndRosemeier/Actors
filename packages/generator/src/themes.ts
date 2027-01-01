@@ -9,6 +9,7 @@ export const THEMES: (Choice & { description: string })[] = [
   { id: "modern", label: "Modern", description: "Today's clothes: jeans, T-shirts, suits, sneakers, glasses." },
   { id: "vintage", label: "Vintage", description: "The 1900s to 1950s: flapper dresses, evening gowns, furs, pearls, fedoras, top hats, trench coats." },
   { id: "future", label: "Future", description: "Clothes of 3026 and robots." },
+  { id: "near-future", label: "Near future", description: "The first decades of space flight: pressure suit, ship crews, a fleet in pale green, bright cities, a jungle colony, a spaceport." },
   { id: "antique", label: "Antique", description: "Classical antiquity: draped gowns, tunics, crested helmets." },
   { id: "age-of-sail", label: "Age of sail", description: "Navies around 1800: seamen's slops, marines, officers' tailcoats, epaulettes, bicornes." },
   { id: "medieval", label: "Medieval", description: "Tunics, hose, gowns, mail and plate, hoods and boots." },
@@ -55,6 +56,11 @@ export const GARMENT_THEMES: Record<string, string[]> = {
   // Future
   ...tag("future", `future-wrap future-trousers future-flares future-cocoon future-culottes future-screen-leggings future-shorts future-vest
     future-bolero future-sash future-mantle future-screen future-cuffs future-belt future-gaiters future-halo`),
+  // Near future
+  ...tag("near-future", `suit-body suit-shell suit-gloves suit-cap suit-helmet suit-visor flight-coverall work-coverall crew-jacket medic-tunic
+    padded-vest fleet-tunic fleet-field-jacket fleet-greatcoat fleet-trousers wrap-coat wrap-tunic collarless-jacket shell-jacket plain-blazer
+    long-dress jungle-jacket rain-shell cargo-trousers jungle-trousers slim-trousers port-jacket craft-apron fine-knit plain-shirt crew-boots dress-boots
+    street-shoes field-boots field-hat`),
   // Antique
   ...tag("antique", "corinthian-helmet"),
   ...tag("antique fantasy", "tunic goddess-dress draped-gown halter-gown ruffled-gown priestess-robe"),

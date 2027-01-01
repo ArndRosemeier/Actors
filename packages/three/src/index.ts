@@ -33,6 +33,8 @@ import {
   type SkinUniforms,
   clothLayerDepths,
   createClothMaterial,
+  createGlassMaterial,
+  dressSurface,
   setClothLayerDepth,
   createDepthMaterial,
   createEyeMaterial,
@@ -46,7 +48,7 @@ import {
 } from "./materials";
 import { SkinComposer } from "./skincompose";
 import { fitLeg, poseLeg, type LegFit } from "./legFit";
-import { type ColliderUniforms, MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders";
+import { type ColliderUniforms, MAX_COLLIDERS, clothTent, createColliderUniforms, useColliders } from "./colliders";
 import { ClothSway } from "./sway";
 import { createPartMaterial, createPartMesh } from "./parts";
 import { addMorphAttributes, clearDeltas, morphArrays, morphsChanged, setDelta } from "./morphs";
@@ -92,7 +94,7 @@ export interface MaterialFactory {
 export const defaultMaterials: MaterialFactory = (data, actor) => {
   const { def } = data;
   const color = new THREE.Color(...(def.material.color ?? [0.8, 0.8, 0.8]));
-  const tex = (key: "color" | "normal" | "maskA" | "maskB" | "maskC", srgb = false) => {
+  const tex = (key: "color" | "normal" | "orm" | "glow" | "maskA" | "maskB" | "maskC", srgb = false) => {
     const file = def.textures?.[key];
     if (!file) return null;
     return actor.texture(file, srgb);
@@ -118,6 +120,8 @@ export const defaultMaterials: MaterialFactory = (data, actor) => {
         return mat;
       }
       return createLashMaterial(new THREE.Color(0.05, 0.035, 0.03)); // linear: near black either way
+    case "glass":
+      return createGlassMaterial(color, def.material.roughness);
     case "cloth": {
       const fabric = def.tags?.find((t) => t.startsWith("fabric:"))?.slice(7) ?? "smooth";
       // Garments follow their own layer order: proxies (socks) over base garments (tights), outerwear over underwear.
@@ -126,10 +130,11 @@ export const defaultMaterials: MaterialFactory = (data, actor) => {
       const mean = def.textures?.color ? new THREE.Color().setRGB(...(def.material.color ?? [0.5, 0.5, 0.5]), THREE.SRGBColorSpace) : color;
       const meanLum = 0.2126 * mean.r + 0.7152 * mean.g + 0.0722 * mean.b;
       let mat = createClothMaterial(color, def.material.roughness ?? 0.7, fabric, layer, tex("color", true), tex("normal"), meanLum, actor.screenTextures);
+      dressSurface(mat, tex("orm"), tex("glow", true));
       if (data.clip) mat = useClipAttribute(mat);
       // Skirt-skinned garments hang between the legs; leg capsules keep the legs from piercing them.
       const blended = def.source.kind === "proxy" && actor.runtime.manifest.proxies.find((p) => p.name === (def.source as { proxy: string }).proxy)?.legBlend;
-      return blended ? useColliders(mat, actor.colliders) : mat;
+      return blended ? useColliders(mat, actor.colliders, clothTent(def.tags)) : mat;
     }
     default:
       return new THREE.MeshStandardMaterial({ color, roughness: def.material.roughness ?? 0.6 });
@@ -492,7 +497,8 @@ export class ThreeActor {
     // depth: its layer's pull would put it in front of everything merged over it (lapels on a skirted coat).
     const merged = !!this.lods[this.level]?.merge;
     const pull = merged ? 0 : -(layer + rank * 0.25);
-    const { factor, units } = this.reversedDepth ? reversedOffset(2 * pull, 4 * pull) : { factor: 2 * pull, units: 4 * pull };
+    const slope = data.def.tags?.includes("draped") ? 0 : 2; // real folds take no slope bias: it pulls the edge-on sides of hidden ones to the front, as slits
+    const { factor, units } = this.reversedDepth ? reversedOffset(slope * pull, 4 * pull) : { factor: slope * pull, units: 4 * pull };
     if (mat.polygonOffsetFactor === factor && mat.polygonOffsetUnits === units) return;
     mat.polygonOffsetFactor = factor;
     mat.polygonOffsetUnits = units;
