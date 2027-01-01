@@ -11,12 +11,12 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { type ActorRuntime, type Clip, type PartMesh, type FittedSkeleton, type MeshData, type Quat, type RetargetOptions, type Vec3, LIMB_BONES, Retargeter, add, computeNormals, createPose, fitProxy, mat3FromQuat, proxySkin, quatFromTo, linearToSrgb, srgbToLinear, quatApply as qrot, quatMul as qmul } from "@actors/core";
-import { type ClothTintUniforms, clothLayerDepths, createClothMaterial, setClothLayerDepth } from "./materials";
+import { type ClothTintUniforms, clothLayerDepths, createClothMaterial, createGlassMaterial, dressSurface, setClothLayerDepth } from "./materials";
 import { createPartGeometry, createPartMaterial } from "./parts";
 import { fitLeg, poseLeg, type LegFit } from "./legFit";
-import { MAX_COLLIDERS, createColliderUniforms, useColliders } from "./colliders";
+import { MAX_COLLIDERS, clothTent, createColliderUniforms, useColliders } from "./colliders";
 import { RayTargets, TriangleGrid, coveredVertices, surfaceNormals } from "./coverage";
-import { type ShellCache, type ShellGarment, type ShellInput, type ShellUnder, type VertexAffine, bindShells, bodySurface, boneDualQuats, boundAffine, dqsAffine, jointAffines, lbsAffine, legHold, legShare, poseShells, seamWeld, tuckLoose, vertexNeighbours } from "./shells";
+import { type ShellCache, type ShellGarment, type ShellInput, type ShellUnder, type VertexAffine, bindShells, bodySurface, boneDualQuats, boundAffine, dqsAffine, carryDrape, drapeOf, jointAffines, lbsAffine, legHold, legShare, poseShells, seamWeld, tuckLoose, vertexNeighbours } from "./shells";
 import { garmentLayer } from "./layers";
 import { type HandSkin, gloveCovers, handPart, pushOutside, wrapHands } from "./handwrap";
 import { GLSL_NOISE, GLSL_PATTERN, SKIN_PATTERNS, type SkinPatternId } from "./racepatterns";
@@ -40,8 +40,10 @@ export interface MetaHumanMaterialKit {
   iris(mat: THREE.MeshStandardMaterial, uniforms: IrisUniforms): THREE.Material;
   /** An Actors garment (see createClothMaterial). */
   cloth(...args: Parameters<typeof createClothMaterial>): THREE.Material;
+  /** A see-through garment part (a helmet's visor). */
+  glass(color: THREE.Color, roughness?: number): THREE.Material;
   /** Pushes a skirt-skinned garment out of the leg capsules. */
-  colliders<T extends THREE.Material>(material: T, c: ReturnType<typeof createColliderUniforms>): T;
+  colliders<T extends THREE.Material>(material: T, c: ReturnType<typeof createColliderUniforms>, tent: number): T;
   /** A non-skin part (horns, tusks, leaf hair). */
   part(part: PartMesh): THREE.Material;
 }
@@ -52,7 +54,8 @@ export const metaHumanMaterials: MetaHumanMaterialKit = {
   hair: (src, hair, alphaTest) => hairMaterial(src, hair, alphaTest),
   iris: (mat, uniforms) => (irisTint(mat, uniforms), mat),
   cloth: createClothMaterial,
-  colliders: (material, c) => useColliders(material, c),
+  glass: createGlassMaterial,
+  colliders: (material, c, tent) => useColliders(material, c, tent),
   part: (part) => createPartMaterial(part, undefined as never),
 };
 
@@ -944,6 +947,9 @@ function nearPoints(positions: ArrayLike<number>, others: ArrayLike<number>[], c
   }
   return out;
 }
+
+/** Depth (metres) draped garments win over the skin by at least (see MetaHuman.garmentDepth). */
+const DRAPED_DEPTH = 0.012;
 
 /** How far skin may stand out through a garment at rest and still be hidden under it (coverSkin). */
 const SKIN_POKE = 0.015;
@@ -2506,7 +2512,7 @@ export class MetaHuman {
       const order = layer + r * 0.25;
       const pos = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
       const src = data.def.source;
-      if (data.stencil) continue;
+      if (data.stencil || data.def.tags?.includes("rigid")) continue; // a rigid piece (a chest shell) hangs on its bones as one
       if (src.kind !== "proxy") {
         // Body-cut garments (tights, socks, briefs) lie on the skin under the held ones.
         under.push({ order, rest: pos.array as Float32Array, base: data.map });
@@ -2533,6 +2539,7 @@ export class MetaHuman {
         skinWeights: mesh.geometry.getAttribute("skinWeight").array,
         positions: pos.array as Float32Array,
         hold,
+        drape: data.def.tags?.includes("draped") ? drapeOf(rest, data.indices, seamWeld(Uint32Array.from({ length: n }, (_, i) => i), rest)) : null,
       });
     }
     this.shellBody = base;
@@ -2588,7 +2595,9 @@ export class MetaHuman {
       return g;
     };
     // Outer layers win the depth test over inner ones by a few millimetres per layer (what the cut leaves at its edges).
-    const depths = clothLayerDepths(layers.map((l) => l.order)).map((d) => d + this.depthBase);
+    // Draped garments are lifted evenly, not point by point (see shells.ts), so a broad neck can stand out of a collar.
+    const extra = Math.max(this.depthBase, layers.some((l) => l.data.def.tags?.includes("draped")) ? DRAPED_DEPTH : 0);
+    const depths = clothLayerDepths(layers.map((l) => l.order)).map((d) => d + extra);
     layers.forEach((l, i) => setClothLayerDepth(this.worn.get(l.name)!.mesh.material as THREE.Material, depths[i]));
     for (const l of layers) {
       const mesh = this.worn.get(l.name)!.mesh;
@@ -2751,6 +2760,25 @@ export class MetaHuman {
     const n = data.map.length;
     const out = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) out.set(from.subarray(data.map[i] * 3, data.map[i] * 3 + 3), i * 3);
+    if (src.kind === "proxy" && data.def.tags?.includes("draped")) {
+      const pack = fitProxy(runtime.proxies.get(src.proxy)!, runtime.basePositions);
+      const cut = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) cut.set(pack.subarray(data.map[i] * 3, data.map[i] * 3 + 3), i * 3);
+      const onTorso = data.def.tags.includes("rigid") && this.wearing && /^(spine|clavicle)/.test(this.hangsOn(runtime, data)) ? this.partAffine(runtime, this.wearing.map, (j) => /^(spine_0[345]|clavicle_[lr])$/.test(j)) : null;
+      if (onTorso) {
+        // A hard piece round the chest keeps its shape, at this chest's size.
+        // Never longer than it was made, measured from where it hangs: it has to end above the waist.
+        const hangs = runtime.basePositions[runtime.proxies.get(src.proxy)!.refs[0] * 3 + 1];
+        const less = Math.min(1, 1 / Math.hypot(onTorso[1], onTorso[5], onTorso[9]));
+        for (let i = 0; i < n; i++) {
+          const y = cut[i * 3 + 1] - hangs, at = hangs + (y < 0 ? y * less : y);
+          for (let r = 0; r < 3; r++) out[i * 3 + r] = onTorso[r * 4] * cut[i * 3] + onTorso[r * 4 + 1] * at + onTorso[r * 4 + 2] * cut[i * 3 + 2] + onTorso[r * 4 + 3];
+        }
+      } else if (!data.def.tags.includes("rigid")) {
+        const weld = seamWeld(Uint32Array.from({ length: n }, (_, i) => i), cut);
+        carryDrape(cut, out, drapeOf(cut, data.indices, weld), weld);
+      }
+    }
     if (this.wearing && data.def.role === "garment" && src.kind === "proxy") this.fitHeadwear(runtime, data, out);
     if (this.wearing && data.def.role === "garment") this.wrapGlove(runtime, data, out);
     const inflate = data.def.inflate ?? 0;
@@ -2866,9 +2894,23 @@ export class MetaHuman {
     }
   }
 
+  /** The joint the first point of a garment follows most (a rigid piece: all of it). */
+  private hangsOn(runtime: ActorRuntime, data: MeshData): string {
+    const map = this.wearing!.map;
+    const skin = proxySkin(runtime.proxies.get((data.def.source as { proxy: string }).proxy)!, map.skinJoints, map.skinWeights, map.joints);
+    let best = 0;
+    for (let k = 1; k < 4; k++) if (skin.weights[k] > skin.weights[best]) best = k;
+    return map.joints[skin.joints[best]];
+  }
+
   /** The affine map (3 rows of 4) from the pack's base head to the base head as it lies on this MetaHuman now. */
   private headAffine(runtime: ActorRuntime, map: MakeHumanMap): Float64Array | null {
-    const onHead = map.joints.map((j) => j === "head" || j.startsWith("FACIAL_"));
+    return this.partAffine(runtime, map, (j) => j === "head" || j.startsWith("FACIAL_"));
+  }
+
+  /** As headAffine, for the skin that follows the joints `of` names. */
+  private partAffine(runtime: ActorRuntime, map: MakeHumanMap, of: (joint: string) => boolean): Float64Array | null {
+    const onHead = map.joints.map(of);
     const base = this.mappedBase(map);
     const P = runtime.basePositions;
     // the skin only (the base mesh's eyes, teeth and helpers are not on the MetaHuman's skin)
@@ -2974,7 +3016,7 @@ export class MetaHuman {
 
   private garmentMaterial(runtime: ActorRuntime, data: MeshData): THREE.Material {
     const def = data.def;
-    const tex = (key: "color" | "normal", srgb: boolean) => {
+    const tex = (key: "color" | "normal" | "orm" | "glow", srgb: boolean) => {
       const file = def.textures?.[key];
       if (!file) return null;
       const url = runtime.url + file;
@@ -2988,12 +3030,15 @@ export class MetaHuman {
     const mean = def.textures?.color ? new THREE.Color().setRGB(...(def.material.color ?? [0.5, 0.5, 0.5]), THREE.SRGBColorSpace) : color;
     const meanLum = 0.2126 * mean.r + 0.7152 * mean.g + 0.0722 * mean.b;
     const kit = this.set.materials;
+    if (def.material.kind === "glass") return kit.glass(color, def.material.roughness);
     const mat = kit.cloth(color, def.material.roughness ?? 0.7, fabric, garmentLayer(def), tex("color", true), tex("normal", false), meanLum);
+    dressSurface(mat, tex("orm", false), tex("glow", true));
+    if (def.tags?.includes("draped")) mat.polygonOffsetFactor = 0; // as ThreeActor.orderLayer: no slope bias on real folds
     const tint = this.tints.get(def.name);
     if (tint != null) tintCloth(mat, tint);
     // Skirt-skinned garments hang between the legs; leg capsules keep the legs from piercing them.
     const blended = def.source.kind === "proxy" && runtime.manifest.proxies.find((p) => p.name === (def.source as { proxy: string }).proxy)?.legBlend;
-    return blended ? kit.colliders(mat, this.colliders) : mat;
+    return blended ? kit.colliders(mat, this.colliders, clothTent(def.tags)) : mat;
   }
 
   /** Leg capsules (thigh, calf) in model space; radius from the body's Thigh and Calf measurements. */

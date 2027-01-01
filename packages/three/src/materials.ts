@@ -485,6 +485,46 @@ diffuseColor.rgb = mix( diffuseColor.rgb, uTint * clothGain, uTintMix );`,
 }
 
 /**
+ * Gives a garment material the maps beside colour and normal: occlusion, roughness and metalness (`orm`, glTF's
+ * packing) and light it gives off (`glow`: displays, lamps).
+ */
+export function dressSurface<T extends THREE.Material>(material: T, orm: THREE.Texture | null, glow: THREE.Texture | null): T {
+  const m = material as unknown as THREE.MeshStandardMaterial;
+  if (orm) {
+    m.aoMap = m.roughnessMap = m.metalnessMap = orm;
+    m.roughness = m.metalness = 1;
+  }
+  if (glow) {
+    m.emissiveMap = glow;
+    m.emissive = new THREE.Color(1, 1, 1);
+    m.emissiveIntensity = 1.5;
+  }
+  return material;
+}
+
+/** Plain settings of clear glass (a helmet's visor); what it mirrors stays visible however clear it is. */
+export function glassSettings(color: THREE.Color, roughness: number): THREE.MeshStandardMaterialParameters {
+  return { color, roughness, metalness: 0, transparent: true, opacity: 0.14, depthWrite: false };
+}
+
+/** Clear glass (see glassSettings). */
+export function createGlassMaterial(color: THREE.Color, roughness = 0.04): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial(glassSettings(color, roughness));
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <opaque_fragment>",
+      `// Reflections are as strong as on any surface, so they cover what lies behind.
+float glint = clamp( dot( totalSpecular, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.0, 1.0 );
+diffuseColor.a = diffuseColor.a + ( 1.0 - diffuseColor.a ) * glint;
+outgoingLight = ( totalDiffuse * opacity + totalSpecular ) / max( diffuseColor.a, 1e-3 );
+#include <opaque_fragment>`,
+    );
+  };
+  mat.customProgramCacheKey = () => "actors-glass";
+  return useDualQuaternionSkinning(mat);
+}
+
+/**
  * Makes a cloth material (createClothMaterial) win the depth test against what lies up to `metres` in front of it,
  * without moving it on screen: an outer garment then hides an inner one that comes through it by less than that.
  */

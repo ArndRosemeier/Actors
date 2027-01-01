@@ -11,7 +11,7 @@ import { MeshStandardNodeMaterial } from "three/webgpu";
 import { Fn, If, attribute, dot, faceDirection, float, length, materialColor, materialNormal, materialRoughness, max, mix, normalize, positionView, property, select, smoothstep, step, uv, varying, vec2, vec3, vec4 } from "./tsl";
 import { bumpNormal } from "./noise";
 import { skinPattern, ss } from "./patterns";
-import { createNodeClothMaterial, createNodePartMaterial, feed, input, inputTexture, once, useNodeColliders, white } from "./materials";
+import { createNodeClothMaterial, createNodeGlassMaterial, createNodePartMaterial, feed, input, inputTexture, once, useNodeColliders, white } from "./materials";
 import { SKIN_MIN_ROUGHNESS, hairAlbedo, srgbHexToLinear, type IrisUniforms, type MetaHumanMaterialKit, type SkinPatternUniforms } from "../metahuman";
 import type { N } from "./types";
 
@@ -177,6 +177,7 @@ export const metaHumanNodeMaterials: MetaHumanMaterialKit = {
   hair,
   iris,
   cloth: createNodeClothMaterial,
-  colliders: (material, c) => useNodeColliders(material, c),
+  glass: createNodeGlassMaterial,
+  colliders: (material, c, tent) => useNodeColliders(material, c, tent),
   part: (part) => createNodePartMaterial(part, undefined as never),
 };

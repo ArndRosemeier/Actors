@@ -47,7 +47,7 @@ export function installPenetrationMeter(target = window) {
     return u * u * (3 - 2 * u);
   };
   /** The leg-capsule push of colliders.ts (model space). */
-  const pushOut = (legs, t) => {
+  const pushOut = (legs, t, tent) => {
     const C = legs.uCenter.value;
     // The seated drape of colliders.ts (DRAPE): cloth past a level thigh's knee hangs down from it.
     for (let i = 0; i < legs.uCapA.value.length; i += 2) {
@@ -83,7 +83,7 @@ export function installPenetrationMeter(target = window) {
       const axis = ab.map((x) => x / len);
       const h = Math.min(len, Math.max(0, (t[0] - A.x) * axis[0] + (t[1] - A.y) * axis[1] + (t[2] - A.z) * axis[2]));
       const d = [t[0] - (A.x + axis[0] * h), t[1] - (A.y + axis[1] * h), t[2] - (A.z + axis[2] * h)];
-      const dist = Math.hypot(...d), soft = r * 1.6;
+      const dist = Math.hypot(...d), low = i % 2 ? 1 : Math.max(sm(0.1, 0.6, h / len), sm(0.1, 0.4, 1 - Math.abs(axis[1]))), soft = r * (tent + (1.6 - tent) * low);
       if (dist >= soft) continue;
       const target = r + (soft - r) * (dist / soft);
       const na = n[0] * axis[0] + n[1] * axis[1] + n[2] * axis[2];
@@ -143,7 +143,7 @@ export function installPenetrationMeter(target = window) {
       if (legs) {
         const h = held?.getX(i) ?? 0;
         const q1 = [q[0], q[1], q[2]];
-        pushOut(legs, q);
+        pushOut(legs, q, mesh.material.userData.clothTent ?? 1.6);
         for (let c = 0; c < 3; c++) q[c] += (q1[c] - q[c]) * h;
       }
       out.set(world ? tf(world, q[0], q[1], q[2]) : q, i * 3);

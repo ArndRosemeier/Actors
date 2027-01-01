@@ -33,6 +33,7 @@ uniform vec3 uCapB[ ${MAX_COLLIDERS} ];
 uniform vec3 uCenter;
 uniform vec3 uSway;
 uniform vec3 uPivot;
+uniform float uTent;
 // Per vertex: 1 where the cloth is held to the body (see shells.ts), so neither swings nor is pushed; 0 (or none) free.
 attribute float clothHeld;
 `;
@@ -144,7 +145,9 @@ const PUSH = /* glsl */ `
     }
     vec3 d = transformed - ( a + axis * h ); // offset from the axis
     float dist = length( d );
-    float soft = r * 1.6;
+    // At the hip of an upright thigh the reach is the garment's own (see clothTent).
+    float low = i % 2 == 0 ? max( smoothstep( 0.1, 0.6, h / len ), smoothstep( 0.1, 0.4, 1.0 - abs( axis.y ) ) ) : 1.0;
+    float soft = r * mix( uTent, 1.6, low );
     if ( dist >= soft ) continue;
     // Monotonic remap [0, soft] -> [r, soft]: stacked cloth layers keep their order.
     float target = r + ( soft - r ) * ( dist / soft );
@@ -179,13 +182,23 @@ const PUSH = /* glsl */ `
 `;
 
 
+/**
+ * How far out a leg's push reaches at the hip of a standing leg, in leg radii (1.6 from there down, and on a raised
+ * leg): cloth tents softly over the leg. Draped garments (tag "draped") were laid round the hips by the cloth
+ * simulation already, so a wide push only blows them up there.
+ */
+export function clothTent(tags: readonly string[] | undefined): number {
+  return tags?.includes("draped") ? 1.15 : 1.6;
+}
+
 /** Adds cloth motion and leg-capsule collision to a skinned garment material (call after DQS). */
-export function useColliders<T extends THREE.Material>(material: T, uniforms: ColliderUniforms): T {
+export function useColliders<T extends THREE.Material>(material: T, uniforms: ColliderUniforms, tent = clothTent(undefined)): T {
+  material.userData.clothTent = tent; // the clipping meter repeats the push
   const previous = material.onBeforeCompile.bind(material);
   const prevKey = material.customProgramCacheKey.bind(material);
   material.onBeforeCompile = (shader, renderer) => {
     previous(shader, renderer);
-    Object.assign(shader.uniforms, uniforms);
+    Object.assign(shader.uniforms, uniforms, { uTent: { value: tent } });
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>\n${PARS}`)
       .replace("#include <project_vertex>", `${SWAY}\n${DRAPE}\n${PUSH}\n#include <project_vertex>`);

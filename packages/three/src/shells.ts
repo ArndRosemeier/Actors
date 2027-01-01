@@ -192,6 +192,134 @@ export interface ShellInput {
   hold?: Float32Array | null;
   /** Per render vertex, non-zero where it is tucked under an outer garment on purpose (not lifted). */
   tucked?: ArrayLike<number> | null;
+  /**
+   * Draped cloth with folds of its own (see drapeOf): it is lifted evenly, not point by point, so the folds keep
+   * their shape, and what is sewn on it (a belt, pockets) goes where the cloth under it goes.
+   */
+  drape?: Drape | null;
+}
+
+/** How a draped garment hangs together: its points' neighbours, and per point of a sewn-on piece the cloth point under it (-1: cloth). */
+export interface Drape {
+  neighbours: { start: Uint32Array; list: Uint32Array };
+  on: Int32Array;
+}
+
+/** Finds a garment's loose pieces: those smaller than half the largest are sewn on, and ride on the nearest cloth point. */
+export function drapeOf(positions: ArrayLike<number>, indices: ArrayLike<number>, weld: Uint32Array | null): Drape {
+  const n = positions.length / 3;
+  const neighbours = vertexNeighbours(n, weld ? Uint32Array.from(indices, (i) => weld[i]) : indices);
+  const piece = new Int32Array(n).fill(-1);
+  const sizes: number[] = [];
+  const stack: number[] = [];
+  for (let v = 0; v < n; v++) {
+    if (piece[v] >= 0 || (weld && weld[v] !== v)) continue;
+    piece[v] = sizes.length;
+    stack.push(v);
+    let size = 0;
+    while (stack.length) {
+      const q = stack.pop()!;
+      size++;
+      for (let k = neighbours.start[q]; k < neighbours.start[q + 1]; k++) {
+        const c = neighbours.list[k];
+        if (piece[c] < 0) (piece[c] = sizes.length), stack.push(c);
+      }
+    }
+    sizes.push(size);
+  }
+  const half = Math.max(...sizes) / 2;
+  const on = new Int32Array(n).fill(-1);
+  const CELL = 0.03;
+  const cell = (v: number, x = 0, y = 0, z = 0) =>
+    `${Math.floor(positions[v * 3] / CELL) + x},${Math.floor(positions[v * 3 + 1] / CELL) + y},${Math.floor(positions[v * 3 + 2] / CELL) + z}`;
+  const cloth = new Map<string, number[]>();
+  for (let v = 0; v < n; v++) if (piece[v] >= 0 && sizes[piece[v]] >= half) (cloth.get(cell(v)) ?? cloth.set(cell(v), []).get(cell(v))!).push(v);
+  for (let v = 0; v < n; v++) {
+    if (piece[v] < 0 || sizes[piece[v]] >= half) continue;
+    let best = Infinity;
+    for (let x = -1; x <= 1; x++)
+      for (let y = -1; y <= 1; y++)
+        for (let z = -1; z <= 1; z++)
+          for (const c of cloth.get(cell(v, x, y, z)) ?? []) {
+            const d = (positions[c * 3] - positions[v * 3]) ** 2 + (positions[c * 3 + 1] - positions[v * 3 + 1]) ** 2 + (positions[c * 3 + 2] - positions[v * 3 + 2]) ** 2;
+            if (d < best) (best = d), (on[v] = c);
+          }
+  }
+  return { neighbours, on };
+}
+
+/**
+ * Moves a draped garment's rest shape onto another body: `fitted` is where each point would go by itself, `rest` the
+ * garment as it was cut. How far the points go is evened out over the cloth, so every fold arrives as it was; sewn-on
+ * pieces go with the cloth under them. Writes into `fitted`.
+ */
+export function carryDrape(rest: ArrayLike<number>, fitted: Float32Array, { neighbours, on }: Drape, weld: Uint32Array | null, rounds = 24): void {
+  const n = fitted.length / 3;
+  let move = new Float32Array(n * 3);
+  for (let i = 0; i < n * 3; i++) move[i] = fitted[i] - rest[i];
+  for (let r = 0; r < rounds; r++) {
+    const next = Float32Array.from(move);
+    for (let v = 0; v < n; v++) {
+      const a = neighbours.start[v], b = neighbours.start[v + 1];
+      if (a === b || on[v] >= 0) continue;
+      for (let c = 0; c < 3; c++) {
+        let sum = 0;
+        for (let k = a; k < b; k++) sum += move[neighbours.list[k] * 3 + c];
+        next[v * 3 + c] = 0.4 * move[v * 3 + c] + (0.6 * sum) / (b - a);
+      }
+    }
+    move = next;
+  }
+  ride(move, 3, neighbours, on);
+  for (let v = 0; v < n; v++) {
+    const s = weld ? weld[v] : v;
+    for (let c = 0; c < 3; c++) fitted[v * 3 + c] = rest[s * 3 + c] + move[s * 3 + c];
+  }
+}
+
+/** Gives sewn-on points the value (`size` numbers) of the cloth point under them, evened out over their own piece. */
+function ride(values: Float32Array, size: number, neighbours: Drape["neighbours"], on: Int32Array, rounds = 12): void {
+  const sewn: number[] = [];
+  for (let v = 0; v < on.length; v++) if (on[v] >= 0) sewn.push(v);
+  for (const v of sewn) for (let c = 0; c < size; c++) values[v * size + c] = values[on[v] * size + c];
+  const next = new Float32Array(sewn.length * size);
+  for (let r = 0; r < rounds; r++) {
+    sewn.forEach((v, i) => {
+      const a = neighbours.start[v], b = neighbours.start[v + 1];
+      for (let c = 0; c < size; c++) {
+        let sum = values[v * size + c];
+        for (let k = a; k < b; k++) sum += values[neighbours.list[k] * size + c];
+        next[i * size + c] = sum / (b - a + 1);
+      }
+    });
+    sewn.forEach((v, i) => {
+      for (let c = 0; c < size; c++) values[v * size + c] = next[i * size + c];
+    });
+  }
+}
+
+/** What is sewn on draped cloth is drawn this far further out (metres): another body pulls the two a little apart. */
+const SEWN_ON = 0.0025;
+
+/** Lifts spread to the points around them and evened out over the cloth; sewn-on pieces take the lift of the cloth under them. */
+function evenDrape(lift: Float32Array, { neighbours, on }: Drape): Float32Array {
+  const n = lift.length;
+  const pass = (from: Float32Array, widest: boolean) => {
+    const to = Float32Array.from(from);
+    for (let v = 0; v < n; v++) {
+      const a = neighbours.start[v], b = neighbours.start[v + 1];
+      if (a === b || on[v] >= 0) continue;
+      let most = from[v], sum = from[v];
+      for (let k = a; k < b; k++) (most = Math.max(most, from[neighbours.list[k]])), (sum += from[neighbours.list[k]]);
+      to[v] = widest ? most : sum / (b - a + 1);
+    }
+    return to;
+  };
+  let out = lift;
+  for (let r = 0; r < 2; r++) out = pass(out, true);
+  for (let r = 0; r < 6; r++) out = pass(out, false);
+  ride(out, 1, neighbours, on);
+  return out;
 }
 
 /** The rest body the shells are bound to: per base vertex positions and normals, its triangles, and their neighbourhoods. */
@@ -337,6 +465,8 @@ export function bindShells(inputs: ShellInput[], body: BodySurface, under: Shell
     for (const g of layer) {
       const n = g.map.length;
       const refs = new Uint32Array(n * 3), weights = new Float32Array(n * 3), offsets = new Float32Array(n * 3);
+      let rest = g.rest;
+      const lifts = g.drape ? new Float32Array(n) : null, ups = g.drape ? new Float32Array(n * 3) : null;
       for (let v = 0; v < n; v++) {
         const src = g.weld ? g.weld[v] : v;
         if (src !== v) {
@@ -401,12 +531,15 @@ export function bindShells(inputs: ShellInput[], body: BodySurface, under: Shell
         let ox = px - ax, oy = py - ay, oz = pz - az;
         const h = ox * nx + oy * ny + oz * nz;
         // Loose cloth over the legs is not held, so it is not lifted either; nor a point far inside (a fold).
-        const held = (!g.hold || g.hold[v] > 0.5) && h > -0.05 && !(g.tucked && g.tucked[v]);
+        // (A draped one is: its lift moves the cloth as it hangs, see below.)
+        const held = (!g.hold || lifts || g.hold[v] > 0.5) && h > -0.05 && !(g.tucked && g.tucked[v]);
         // Lifted along the body's normal only near the body: a part standing off it (a hood's rim) would be pushed sideways.
         if (held && h < floor && floor - h < maxLift) {
           const lift = floor - h;
-          (ox += nx * lift), (oy += ny * lift), (oz += nz * lift);
+          if (lifts) lifts[v] = lift;
+          else (ox += nx * lift), (oy += ny * lift), (oz += nz * lift);
         }
+        if (ups) (ups[v * 3] = nx), (ups[v * 3 + 1] = ny), (ups[v * 3 + 2] = nz);
         offsets[v * 3] = ox;
         offsets[v * 3 + 1] = oy;
         offsets[v * 3 + 2] = oz;
@@ -414,7 +547,22 @@ export function bindShells(inputs: ShellInput[], body: BodySurface, under: Shell
         const hh = Math.max(h, held ? floor : h);
         if (held && hh < standOff) for (let k = 0; k < 3; k++) if (weights[v * 3 + k] > 0.2) reach[refs[v * 3 + k]] = Math.max(reach[refs[v * 3 + k]], hh);
       }
-      out.push({ name: g.name, refs, weights, offsets, joints: g.joints, skinWeights: g.skinWeights, positions: g.positions, rest: g.rest, hold: g.hold ?? null });
+      if (lifts && ups) {
+        const even = evenDrape(lifts, g.drape!);
+        if (g.hold) rest = Float32Array.from(g.rest); // the loose parts are drawn from here
+        for (let v = 0; v < n; v++) {
+          const s = g.weld ? g.weld[v] : v;
+          for (let e = 0; e < 3; e++) {
+            const d = ups[s * 3 + e] * (even[s] + (g.drape!.on[s] >= 0 ? SEWN_ON : 0));
+            offsets[v * 3 + e] += d;
+            if (g.hold) rest[v * 3 + e] += d;
+          }
+          if (s !== v) continue;
+          const h = offsets[v * 3] * ups[v * 3] + offsets[v * 3 + 1] * ups[v * 3 + 1] + offsets[v * 3 + 2] * ups[v * 3 + 2];
+          if ((!g.hold || g.hold[v] > 0.5) && h > -0.05 && h < standOff) for (let k = 0; k < 3; k++) if (weights[v * 3 + k] > 0.2) reach[refs[v * 3 + k]] = Math.max(reach[refs[v * 3 + k]], h);
+        }
+      }
+      out.push({ name: g.name, refs, weights, offsets, joints: g.joints, skinWeights: g.skinWeights, positions: g.positions, rest, hold: g.hold ?? null });
       inputOf.push(g);
     }
     // Spread a ring over the body: a layer over this one may sit on the next triangle.
