@@ -79,11 +79,15 @@ pub struct BuildOptions {
     pub in_place: InPlace,
     /// Photo skins blended for the body texture (more is closer to the web editor, slower to build).
     pub skin_layers: usize,
+    /// Leave every garment and the skin whole, also where a garment further out covers them. For
+    /// a program that puts the clothes on by itself (Engine's `dress`), which has to know all of
+    /// the skin and leaves out what is covered in motion, not only at rest.
+    pub whole: bool,
 }
 
 impl Default for BuildOptions {
     fn default() -> Self {
-        Self { clips: Vec::new(), fps: 30.0, in_place: InPlace::On, skin_layers: 3 }
+        Self { clips: Vec::new(), fps: 30.0, in_place: InPlace::On, skin_layers: 3, whole: false }
     }
 }
 
@@ -267,6 +271,7 @@ impl CharacterBuilder {
         let covers: Vec<(f32, &[u32])> = names
             .iter()
             .zip(&order)
+            .filter(|_| !options.whole)
             .filter_map(|(n, &o)| self.rt.mesh(n).and_then(|m| m.hides_base_vertices.as_deref()).map(|h| (o, h)))
             .collect();
         let hides: Vec<HashSet<u32>> =

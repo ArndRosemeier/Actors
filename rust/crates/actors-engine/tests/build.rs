@@ -67,6 +67,25 @@ fn builds_random_characters() {
 }
 
 #[test]
+fn a_character_can_be_built_whole() {
+    let Some(packs) = packs() else {
+        eprintln!("skipped: set ACTORS_PACKS");
+        return;
+    };
+    let mut b = CharacterBuilder::load(&packs).unwrap();
+    b.allow(&AllowOptions::preset("city").unwrap());
+    let config = b.random(3, &RandomOptions::default());
+    let mut faces = |whole: bool| {
+        let c = b.build(&config, &BuildOptions { whole, ..Default::default() }).unwrap();
+        c.model.meshes.iter().map(|m| m.indices.len()).collect::<Vec<_>>()
+    };
+    let (cut, whole) = (faces(false), faces(true));
+    assert_eq!(cut.len(), whole.len());
+    assert!(cut.iter().zip(&whole).all(|(c, w)| c <= w), "{cut:?} {whole:?}");
+    assert!(cut.iter().sum::<usize>() < whole.iter().sum::<usize>(), "nothing was covered: {cut:?}");
+}
+
+#[test]
 fn children_are_built_without_anatomy() {
     let Some(packs) = packs() else { return };
     let mut b = CharacterBuilder::load(&packs).unwrap();
